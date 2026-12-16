@@ -1,0 +1,40 @@
+# Abj Boyz
+
+> E no easy for Ezekiel, but Emeka must make am.
+
+A browser-based connections-and-corruption life-sim. Accounts are tied to the device, not a username/password — on first visit you pick a gender, then get a live, weighted random roll for your Godfather path (Senator's Son, Nepo Musician, Car Dealer, Yahoo Protégé, Middle Class Maniac, Area Boy — worst path is most common, best is rare). Who you know determines what you're good at, what jobs you can pull, and how fast you can rise. Boss jobs are safer and reliable; freelance jobs pay full but risk EFCC evidence. Get too hot, get frozen, and you'll need bail — crowdfunded by other players or paid off with real money.
+
+## Stack
+- **Frontend:** Three.js, vanilla JS — hosted on GitHub Pages
+- **Backend:** Node.js + Express — hosted on Render
+- **Database:** Supabase (Postgres), accessed via the publishable/anon key
+
+### Why some logic lives in Postgres functions (`schema.sql`)
+The backend connects to Supabase with the publishable key over REST, which can't run a
+multi-table JS transaction the way a direct DB connection could. So anything that touches
+more than one table atomically (job attempts, EFCC fines, bail contributions) is a Postgres
+function (`attempt_job`, `pay_efcc_fine`, `contribute_to_bail`) called via `supabase.rpc(...)`.
+Run the full `schema.sql` in Supabase's SQL editor before first use — it creates both the
+tables and these functions.
+
+## Running locally
+
+**Backend:**
+```
+cd backend
+cp .env.example .env   # fill in your Supabase URL + publishable key, and a JWT secret
+npm install
+npm start
+```
+
+**Frontend:** lives in `docs/` (named that specifically so GitHub Pages can serve it — Pages only supports `/` root or `/docs`, not arbitrary folder names). Open `docs/index.html` directly to test locally, or serve it with any static server. Update `API_BASE` in `docs/js/flow.js` to point at your backend.
+
+**Enabling GitHub Pages for this repo:** go to Settings → Pages → under "Build and deployment," set Source to "Deploy from a branch," Branch to `main`, and the folder to `/docs`. Save — the live URL (https://damii-lola.github.io/AbjBoyz/) should work within a minute or two after that.
+
+## Current status
+- Device-ID login (no username/password) with live weighted Godfather roll ✅
+- Core job-attempt engine (success chance, payouts, skill growth, EFCC evidence) — now via Postgres RPC for atomicity ✅
+- Bail request + crowdfunded contribution system ✅
+- EFCC fine-to-clear-evidence mechanic ✅
+- Basic Three.js scene (placeholder geometry) ✅
+- Still needed: account-freeze trigger on evidence threshold, reputation decay, real low-poly models + character customization (.glb pending), frontend job-attempt UI
