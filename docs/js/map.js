@@ -204,72 +204,75 @@ function updateRemoteLabels() {
 const landmarksGroup = new THREE.Group();
 scene.add(landmarksGroup);
 
-// A simple test cube, sitting right next to the player's spawn point.
-const testCube = new THREE.Mesh(
-  new THREE.BoxGeometry(12, 12, 12),
-  new THREE.MeshStandardMaterial({ color: 0xff6b35, roughness: 0.6 })
-);
-testCube.position.set(20, 6, 20);
-testCube.castShadow = true;
-testCube.receiveShadow = true;
-landmarksGroup.add(testCube);
+// ---- Building-block kit -----------------------------------------------
+// Every future model (landmarks included) is assembled ONLY from these 7
+// primitives — no freeform/custom ExtruteGeometry shapes. Each factory
+// returns a THREE.Mesh already shadow-configured; position/rotate/scale it
+// after creation, same as any mesh. Keep real-world proportions in mind:
+// these take real meters, matching the meters-everywhere convention used
+// for the map/roads/landmarks.
+const BLOCKS = {
+  cube(size, color, opts) {
+    return BLOCKS._mesh(new THREE.BoxGeometry(size, size, size), color, opts);
+  },
+  cuboid(w, h, d, color, opts) {
+    return BLOCKS._mesh(new THREE.BoxGeometry(w, h, d), color, opts);
+  },
+  sphere(radius, color, opts) {
+    return BLOCKS._mesh(new THREE.SphereGeometry(radius, 24, 16), color, opts);
+  },
+  cylinder(radiusTop, radiusBottom, height, color, opts) {
+    return BLOCKS._mesh(new THREE.CylinderGeometry(radiusTop, radiusBottom, height, 24), color, opts);
+  },
+  prism(radius, height, color, opts) {
+    // A triangular prism is just a 3-sided "cylinder".
+    return BLOCKS._mesh(new THREE.CylinderGeometry(radius, radius, height, 3), color, opts);
+  },
+  cone(radius, height, color, opts) {
+    return BLOCKS._mesh(new THREE.ConeGeometry(radius, height, 24), color, opts);
+  },
+  torus(radius, tubeRadius, color, opts) {
+    return BLOCKS._mesh(new THREE.TorusGeometry(radius, tubeRadius, 16, 32), color, opts);
+  },
+  _mesh(geo, color, opts) {
+    const mat = new THREE.MeshStandardMaterial({ color, roughness: (opts && opts.roughness) ?? 0.6, metalness: (opts && opts.metalness) ?? 0 });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    return mesh;
+  },
+};
 
-// A cuboid (rectangular box), a sphere, and a cylinder, lined up next to it.
-const testCuboid = new THREE.Mesh(
-  new THREE.BoxGeometry(10, 18, 24),
-  new THREE.MeshStandardMaterial({ color: 0x3fa7d6, roughness: 0.6 })
-);
-testCuboid.position.set(45, 9, 20);
-testCuboid.castShadow = true;
-testCuboid.receiveShadow = true;
-landmarksGroup.add(testCuboid);
+// Demo row proving the kit — the same 7 shapes as before, now built from
+// BLOCKS instead of one-off THREE calls.
+const demoCube = BLOCKS.cube(12, 0xff6b35);
+demoCube.position.set(20, 6, 20);
+landmarksGroup.add(demoCube);
 
-const testSphere = new THREE.Mesh(
-  new THREE.SphereGeometry(8, 24, 16),
-  new THREE.MeshStandardMaterial({ color: 0x6fcf6f, roughness: 0.5 })
-);
-testSphere.position.set(70, 8, 20);
-testSphere.castShadow = true;
-testSphere.receiveShadow = true;
-landmarksGroup.add(testSphere);
+const demoCuboid = BLOCKS.cuboid(10, 18, 24, 0x3fa7d6);
+demoCuboid.position.set(45, 9, 20);
+landmarksGroup.add(demoCuboid);
 
-const testCylinder = new THREE.Mesh(
-  new THREE.CylinderGeometry(7, 7, 20, 24),
-  new THREE.MeshStandardMaterial({ color: 0xf2c94c, roughness: 0.6 })
-);
-testCylinder.position.set(95, 10, 20);
-testCylinder.castShadow = true;
-testCylinder.receiveShadow = true;
-landmarksGroup.add(testCylinder);
+const demoSphere = BLOCKS.sphere(8, 0x6fcf6f);
+demoSphere.position.set(70, 8, 20);
+landmarksGroup.add(demoSphere);
 
-// A triangular prism, a cone, and a torus, continuing the row.
-const testPrism = new THREE.Mesh(
-  new THREE.CylinderGeometry(9, 9, 20, 3),
-  new THREE.MeshStandardMaterial({ color: 0xbb6bd9, roughness: 0.6 })
-);
-testPrism.position.set(120, 10, 20);
-testPrism.castShadow = true;
-testPrism.receiveShadow = true;
-landmarksGroup.add(testPrism);
+const demoCylinder = BLOCKS.cylinder(7, 7, 20, 0xf2c94c);
+demoCylinder.position.set(95, 10, 20);
+landmarksGroup.add(demoCylinder);
 
-const testCone = new THREE.Mesh(
-  new THREE.ConeGeometry(9, 20, 24),
-  new THREE.MeshStandardMaterial({ color: 0xeb5757, roughness: 0.6 })
-);
-testCone.position.set(145, 10, 20);
-testCone.castShadow = true;
-testCone.receiveShadow = true;
-landmarksGroup.add(testCone);
+const demoPrism = BLOCKS.prism(9, 20, 0xbb6bd9);
+demoPrism.position.set(120, 10, 20);
+landmarksGroup.add(demoPrism);
 
-const testTorus = new THREE.Mesh(
-  new THREE.TorusGeometry(8, 3, 16, 32),
-  new THREE.MeshStandardMaterial({ color: 0x56ccf2, roughness: 0.5 })
-);
-testTorus.position.set(170, 10, 20);
-testTorus.rotation.x = Math.PI / 2;
-testTorus.castShadow = true;
-testTorus.receiveShadow = true;
-landmarksGroup.add(testTorus);
+const demoCone = BLOCKS.cone(9, 20, 0xeb5757);
+demoCone.position.set(145, 10, 20);
+landmarksGroup.add(demoCone);
+
+const demoTorus = BLOCKS.torus(8, 3, 0x56ccf2);
+demoTorus.position.set(170, 10, 20);
+demoTorus.rotation.x = Math.PI / 2;
+landmarksGroup.add(demoTorus);
 
 // ---- Roads layer: real 3D geometry extruded from the actual road network ----
 // traced out of the baked map texture itself (color-masked for the orange/
