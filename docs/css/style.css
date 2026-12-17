@@ -194,7 +194,6 @@ body::after {
   justify-content: center;
   align-items: center;
   padding: 8vh 6vw;
-  position: relative;
 }
 
 #roll-screen .roll-label {
@@ -268,15 +267,16 @@ body::after {
   min-width: 320px;
   max-width: 90vw;
   text-align: center;
-  opacity: 0;
-  transform: scale(0.75);
 }
+/* Visible the whole time the reel is spinning — this is just a landing
+   "settle" punch, not the thing that makes the card appear. */
 .nameplate.revealing {
-  animation: popIn 0.5s cubic-bezier(0.2, 1.4, 0.4, 1) forwards;
+  animation: settlePop 0.45s cubic-bezier(0.2, 1.4, 0.4, 1);
 }
-@keyframes popIn {
-  from { opacity: 0; transform: scale(0.75); }
-  to   { opacity: 1; transform: scale(1); }
+@keyframes settlePop {
+  0%   { transform: scale(1); }
+  45%  { transform: scale(1.07); }
+  100% { transform: scale(1); }
 }
 
 /* Tier-specific glow border */
@@ -287,11 +287,11 @@ body::after {
 .nameplate-wrap.tier-legendary .nameplate {
   border-color: var(--gold-bright);
   box-shadow: 0 0 36px rgba(212,175,82,0.4);
-  animation-name: popIn, legendaryPulse;
-  animation-duration: 0.5s, 1.6s;
+  animation-name: settlePop, legendaryPulse;
+  animation-duration: 0.45s, 1.6s;
   animation-timing-function: cubic-bezier(0.2, 1.4, 0.4, 1), ease-in-out;
   animation-iteration-count: 1, infinite;
-  animation-delay: 0s, 0.5s;
+  animation-delay: 0s, 0.45s;
 }
 @keyframes legendaryPulse {
   0%, 100% { box-shadow: 0 0 36px rgba(212,175,82,0.4); }
@@ -338,15 +338,62 @@ body::after {
   100% { opacity: 0; transform: translate(-50%, -50%) translate(var(--px), var(--py)) scale(0.3); }
 }
 
-#roll-display {
+/* Horizontal slot-reel: a wide strip of cards slides left behind a
+   fixed window and decelerates to a stop with the real result centered.
+   One continuous CSS transition (not discrete ticks) so the browser's
+   own easing gives the natural slot/gacha "whizzes by, then settles". */
+.reel-viewport {
+  position: relative;
+  overflow: hidden;
+  width: 100%;
+  height: clamp(64px, 11vw, 84px);
+  margin: 0 0 18px;
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, black 14%, black 86%, transparent 100%);
+  mask-image: linear-gradient(to right, transparent 0%, black 14%, black 86%, transparent 100%);
+}
+.reel-track {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 100%;
+  display: flex;
+  will-change: transform;
+}
+.reel-card {
+  flex: 0 0 auto;
+  /* width is set explicitly in JS (px) — the track has no intrinsic width
+     of its own for a percentage to resolve against, since it's absolutely
+     positioned and sized by its content. */
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 10px;
+  box-sizing: border-box;
+}
+.reel-card-label {
   font-family: 'Fraunces', Georgia, serif;
   font-weight: 700;
   font-style: italic;
-  font-size: clamp(22px, 4vw, 34px);
+  font-size: clamp(18px, 3.6vw, 30px);
   color: var(--gold-bright);
-  min-height: 44px;
-  margin: 0 0 18px;
+  text-align: center;
+  line-height: 1.15;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
 }
+.reel-marker {
+  position: absolute;
+  top: 0;
+  width: 2px;
+  height: 100%;
+  background: var(--gold);
+  opacity: 0.55;
+}
+.reel-marker-left { left: 50%; margin-left: -1px; transform: translateX(-30px); }
+.reel-marker-right { left: 50%; margin-left: -1px; transform: translateX(30px); }
 
 .gauge {
   height: 4px;

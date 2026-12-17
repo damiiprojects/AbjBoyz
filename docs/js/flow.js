@@ -22,7 +22,8 @@ const GODFATHER_DISPLAY = {
 const logoScreen = document.getElementById('logo-screen');
 const genderScreen = document.getElementById('gender-screen');
 const rollScreen = document.getElementById('roll-screen');
-const rollDisplay = document.getElementById('roll-display');
+const reelViewport = document.getElementById('reel-viewport');
+const reelTrack = document.getElementById('reel-track');
 const rollChance = document.getElementById('roll-chance');
 const gaugeFill = document.getElementById('gauge-fill');
 const rerollBtn = document.getElementById('reroll-btn');
@@ -142,8 +143,6 @@ async function doRoll() {
 }
 
 function runRollAnimation(result) {
-  let ticks = 0;
-  const totalTicks = 20;
   const displayList = GODFATHER_DISPLAY[currentGender];
   const matchedEntry = displayList.find(g => g.key === result.path) || { label: result.label, weight: '?' };
 
@@ -152,26 +151,61 @@ function runRollAnimation(result) {
   nameplateWrap.classList.remove('tier-common', 'tier-rare', 'tier-legendary', 'shake');
   flashOverlay.classList.remove('tier-rare', 'tier-legendary', 'firing');
   particlesEl.innerHTML = '';
+  gaugeFill.style.width = '0%';
+  rollChance.textContent = '';
+  tierLabel.textContent = '';
   void nameplate.offsetWidth; // force reflow so the removed class can be re-added
 
-  const interval = setInterval(() => {
-    ticks++;
-    const randomPick = weightedRandomDisplay();
-    rollDisplay.textContent = randomPick.label;
-    rollChance.textContent = `${randomPick.weight}% chance`;
-    gaugeFill.style.width = `${randomPick.weight}%`;
+  // Build the strip: a run of random filler cards, then the real result last.
+  // This is one continuous slide, not discrete swaps — the browser's own
+  // cubic-bezier easing gives the natural slot-reel "whizzes by, then settles".
+  const FILLER_COUNT = 22;
+  const sequence = [];
+  for (let i = 0; i < FILLER_COUNT; i++) sequence.push(weightedRandomDisplay());
+  sequence.push(matchedEntry);
 
-    if (ticks >= totalTicks) {
-      clearInterval(interval);
-      rollDisplay.textContent = matchedEntry.label;
-      rollChance.textContent = `${matchedEntry.weight}% chance — you got put on.`;
-      gaugeFill.style.width = `${matchedEntry.weight}%`;
-      continueBtn.style.display = 'inline-block';
-      rerollBtn.disabled = false;
-      rolling = false;
-      landReveal(result.path);
-    }
-  }, ticks < 13 ? 70 : 140);
+  // Each card gets an explicit pixel width equal to the viewport —
+  // the track itself has no intrinsic width (it's absolutely positioned
+  // and sized by its content), so a percentage width on the cards would
+  // resolve against the track's own shrink-to-fit size, not the viewport.
+  const cardWidth = reelViewport.clientWidth;
+
+  reelTrack.style.transition = 'none';
+  reelTrack.style.transform = 'translateX(0)';
+  reelTrack.innerHTML = '';
+  sequence.forEach(entry => {
+    const card = document.createElement('div');
+    card.className = 'reel-card';
+    card.style.width = `${cardWidth}px`;
+    const label = document.createElement('div');
+    label.className = 'reel-card-label';
+    label.textContent = entry.label;
+    card.appendChild(label);
+    reelTrack.appendChild(card);
+  });
+
+  // Force a reflow so the instant reset above is committed before we
+  // measure and animate — otherwise the browser can coalesce it with
+  // the transition that follows and the reel never visibly moves.
+  void reelTrack.offsetWidth;
+
+  const travelDistance = cardWidth * (sequence.length - 1);
+
+  requestAnimationFrame(() => {
+    reelTrack.style.transition = 'transform 3.2s cubic-bezier(0.1, 0.7, 0.15, 1)';
+    reelTrack.style.transform = `translateX(-${travelDistance}px)`;
+  });
+
+  const onLanded = () => {
+    reelTrack.removeEventListener('transitionend', onLanded);
+    rollChance.textContent = `${matchedEntry.weight}% chance — you got put on.`;
+    gaugeFill.style.width = `${matchedEntry.weight}%`;
+    continueBtn.style.display = 'inline-block';
+    rerollBtn.disabled = false;
+    rolling = false;
+    landReveal(result.path);
+  };
+  reelTrack.addEventListener('transitionend', onLanded);
 }
 
 function landReveal(path) {
