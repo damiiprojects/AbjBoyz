@@ -537,7 +537,11 @@ function growRoadNetwork() {
       const farX = p.end === 1 ? s.x2 : s.x1, farZ = p.end === 1 ? s.z2 : s.z1;
       const dx = farX - cx, dz = farZ - cz;
       const dist = Math.hypot(dx, dz) || 1;
-      const nx = cx + (dx / dist) * (radius + 6), nz = cz + (dz / dist) * (radius + 6);
+      // -4 (not +N): the road's end needs to land *inside* the ring's
+      // outer edge so the asphalt overlaps it, not past it — the previous
+      // "+6" put a 6m strip of bare grass between every road and every
+      // roundabout it was supposed to join.
+      const nx = cx + (dx / dist) * (radius - 4), nz = cz + (dz / dist) * (radius - 4);
       if (p.end === 1) { s.x1 = nx; s.z1 = nz; } else { s.x2 = nx; s.z2 = nz; }
     });
     roundabouts.push({ cx, cz, radius });
