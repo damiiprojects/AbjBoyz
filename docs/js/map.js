@@ -222,6 +222,167 @@ function drawBuilding(b) {
   ctx.lineWidth = 1;
   ctx.stroke();
 }
+// ---- Named landmarks: hand-drawn low-poly art for real Abuja buildings ----
+// Each one is redrawn from scratch in our own low-poly style, grounded in
+// real reference facts looked up beforehand (dome color, story count,
+// tower count, etc) rather than a copy or trace of any photo.
+// cx/cy are estimated meters from MAP_CENTER, read off where each name is
+// labeled in the captured map screenshots — not survey-grade, but close
+// enough for a stylized scene; easy to nudge if they look off in-game.
+const LANDMARKS = [
+  { type: 'mosque', cx: -587, cy: 256, label: "Abuja National Mosque" },
+  { type: 'colonnade', cx: 1150, cy: 394, label: "Supreme Court" },
+  { type: 'plaza', cx: 50, cy: 1132, label: "Eagle Square" },
+  { type: 'officeBlock', cx: 1150, cy: -534, label: "Police HQ" },
+  { type: 'brutalistTower', cx: -1050, cy: 500, label: "Sheraton Abuja" },
+  { type: 'towerCluster3', cx: -1071, cy: -1077, label: "Millennium Tower" },
+  { type: 'glassTowers4', cx: -1140, cy: -1140, label: "NNPC Towers" },
+];
+
+// Extrudes one rectangular mass (shared by most of the landmarks below).
+function isoBox(cx, cy, w, h, rotDeg, baseZ, height, wallColor, roofColor) {
+  const rot = (rotDeg * Math.PI) / 180;
+  const corners = [[-w / 2, -h / 2], [w / 2, -h / 2], [w / 2, h / 2], [-w / 2, h / 2], [-w / 2, -h / 2]];
+  const pts = corners.map(([dx, dy]) => {
+    const x = cx + dx * Math.cos(rot) - dy * Math.sin(rot);
+    const y = cy + dx * Math.sin(rot) + dy * Math.cos(rot);
+    return metersToIso(x, y);
+  });
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i], c = pts[i + 1];
+    const aBase = screenOf(a.isoX, a.isoY, baseZ), cBase = screenOf(c.isoX, c.isoY, baseZ);
+    const aTop = screenOf(a.isoX, a.isoY, baseZ + height), cTop = screenOf(c.isoX, c.isoY, baseZ + height);
+    ctx.beginPath();
+    ctx.moveTo(aBase.x, aBase.y); ctx.lineTo(cBase.x, cBase.y); ctx.lineTo(cTop.x, cTop.y); ctx.lineTo(aTop.x, aTop.y);
+    ctx.closePath();
+    ctx.fillStyle = wallColor;
+    ctx.fill();
+  }
+  ctx.beginPath();
+  pts.forEach((p, i) => {
+    const s = screenOf(p.isoX, p.isoY, baseZ + height);
+    if (i === 0) ctx.moveTo(s.x, s.y); else ctx.lineTo(s.x, s.y);
+  });
+  ctx.closePath();
+  ctx.fillStyle = roofColor;
+  ctx.fill();
+  ctx.strokeStyle = darken(roofColor, 0.7);
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  return pts;
+}
+
+// Abuja National Mosque — gold anodised dome, 4 minarets, white hall.
+// (confirmed via search: gold dome, 4 minarets, white sloped-wall hall)
+function drawMosque(cx, cy) {
+  isoBox(cx, cy, 42, 42, 0, 0, 14, '#E8E2D0', '#F3EAD3');
+  const minaretOffsets = [[-18, -18], [18, -18], [18, 18], [-18, 18]];
+  for (const [dx, dy] of minaretOffsets) {
+    isoBox(cx + dx, cy + dy, 3, 3, 0, 0, 30, '#F3EAD3', '#D4AF52');
+  }
+  // Dome: a flattened gold ellipse sitting on the roof, viewed from the iso angle.
+  const domeIso = metersToIso(cx, cy);
+  const domeBase = screenOf(domeIso.isoX, domeIso.isoY, 14);
+  const r = 13 * PX_PER_METER * view.scale;
+  const grad = ctx.createRadialGradient(domeBase.x - r * 0.3, domeBase.y - r * 0.7, r * 0.1, domeBase.x, domeBase.y - r * 0.4, r);
+  grad.addColorStop(0, '#F5D98C');
+  grad.addColorStop(1, '#B8902E');
+  ctx.beginPath();
+  ctx.ellipse(domeBase.x, domeBase.y - r * 0.4, r, r * 0.72, 0, Math.PI, 0, true);
+  ctx.fillStyle = grad;
+  ctx.fill();
+}
+
+// Supreme Court — dignified columned government block (stone-colored).
+function drawColonnade(cx, cy) {
+  isoBox(cx, cy, 50, 30, 20, 0, 16, '#C9BFA8', '#DCD4BE');
+  // A row of thin light columns on the front face suggests a portico.
+  const rot = (20 * Math.PI) / 180;
+  for (let i = -3; i <= 3; i++) {
+    const dx = i * 6, dy = -15;
+    const x = cx + dx * Math.cos(rot) - dy * Math.sin(rot);
+    const y = cy + dx * Math.sin(rot) + dy * Math.cos(rot);
+    isoBox(x, y, 1.6, 1.6, 20, 0, 15, '#EDE6D2', '#EDE6D2');
+  }
+}
+
+// Eagle Square — open paved plaza (not a building): eagle statue + grandstand.
+function drawPlaza(cx, cy) {
+  const rot = 0;
+  const corners = [[-35, -22], [35, -22], [35, 22], [-35, 22], [-35, -22]];
+  const pts = corners.map(([dx, dy]) => metersToIso(cx + dx, cy + dy));
+  ctx.beginPath();
+  pts.forEach((p, i) => { const s = screenOf(p.isoX, p.isoY, 0.2); if (i === 0) ctx.moveTo(s.x, s.y); else ctx.lineTo(s.x, s.y); });
+  ctx.closePath();
+  ctx.fillStyle = '#C7BFA9';
+  ctx.fill();
+  // Grandstand along one edge
+  isoBox(cx, cy + 16, 50, 8, 0, 0, 6, '#8FA695', '#6E8E78');
+  // Eagle statue: a slender plinth with a gold triangular "wings" silhouette.
+  isoBox(cx, cy - 10, 3, 3, 0, 0.2, 8, '#8FA695', '#8FA695');
+  const statueIso = metersToIso(cx, cy - 10);
+  const base = screenOf(statueIso.isoX, statueIso.isoY, 8.2);
+  const wing = 11 * PX_PER_METER * view.scale;
+  ctx.beginPath();
+  ctx.moveTo(base.x, base.y - wing * 0.9);
+  ctx.lineTo(base.x - wing, base.y + wing * 0.25);
+  ctx.lineTo(base.x, base.y - wing * 0.1);
+  ctx.lineTo(base.x + wing, base.y + wing * 0.25);
+  ctx.closePath();
+  ctx.fillStyle = '#D4AF52';
+  ctx.fill();
+}
+
+// Louis Edet House (Police HQ) — plain 8-storey office block.
+function drawOfficeBlock(cx, cy) {
+  isoBox(cx, cy, 34, 24, -10, 0, 29, '#7E8B94', '#5C6670');
+}
+
+// Sheraton Abuja — brutalist, stepped/sloped-wall silhouette (12 storeys,
+// confirmed via search: described as fortress-like, sloped walls, balconies).
+function drawBrutalistTower(cx, cy) {
+  isoBox(cx, cy, 46, 36, 15, 0, 14, '#B8A98C', '#A6977A');
+  isoBox(cx, cy, 36, 28, 15, 14, 12, '#AFA081', '#9D8E71');
+  isoBox(cx, cy, 26, 20, 15, 26, 10, '#A6977A', '#8F8064');
+}
+
+// Millennium Tower — three tall slender cylindrical pillars clustered
+// together (confirmed via search: "three cylindrical pillars" are its
+// signature feature). Approximated as thin octagon-ish prisms (low-poly).
+function drawTowerCluster3(cx, cy) {
+  const offsets = [[0, 0, 56], [-9, 7, 44], [8, 8, 48]];
+  for (const [dx, dy, h] of offsets) {
+    isoBox(cx + dx, cy + dy, 7, 7, 0, 0, h, '#E3DCC9', '#CBBF9F');
+  }
+}
+
+// NNPC Towers — four identical grey towers with dark tinted glass.
+function drawGlassTowers4(cx, cy) {
+  const offsets = [[-11, -11], [11, -11], [-11, 11], [11, 11]];
+  for (const [dx, dy] of offsets) {
+    isoBox(cx + dx, cy + dy, 14, 14, 0, 0, 38, '#6B6F73', '#2E3A45');
+  }
+}
+
+const LANDMARK_DRAWERS = {
+  mosque: drawMosque,
+  colonnade: drawColonnade,
+  plaza: drawPlaza,
+  officeBlock: drawOfficeBlock,
+  brutalistTower: drawBrutalistTower,
+  towerCluster3: drawTowerCluster3,
+  glassTowers4: drawGlassTowers4,
+};
+
+function drawLandmarks() {
+  // Depth-sort so nearer (larger isoY) landmarks draw last, over farther ones.
+  const sorted = [...LANDMARKS].sort((a, b) => metersToIso(a.cx, a.cy).isoY - metersToIso(b.cx, b.cy).isoY);
+  for (const lm of sorted) {
+    const drawer = LANDMARK_DRAWERS[lm.type];
+    if (drawer) drawer(lm.cx, lm.cy);
+  }
+}
+
 function drawTree(pt) {
   const s = screenOf(pt.isoX, pt.isoY);
   const r = 5 * view.scale;
@@ -285,6 +446,8 @@ function render() {
 
   const sortedBuildings = [...data.buildings].sort((a, b) => avgIsoY(a.pts) - avgIsoY(b.pts));
   for (const b of sortedBuildings) drawBuilding(b);
+
+  drawLandmarks();
 
   if (window.abjRemotePlayers) {
     for (const meta of Object.values(window.abjRemotePlayers)) {
