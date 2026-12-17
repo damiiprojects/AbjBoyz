@@ -5,7 +5,7 @@
 A browser-based connections-and-corruption life-sim. Accounts are tied to the device, not a username/password — on first visit you pick a gender, then get a live, weighted random roll for your Godfather path (Senator's Son, Nepo Musician, Car Dealer, Yahoo Protégé, Middle Class Maniac, Area Boy — worst path is most common, best is rare). Who you know determines what you're good at, what jobs you can pull, and how fast you can rise. Boss jobs are safer and reliable; freelance jobs pay full but risk EFCC evidence. Get too hot, get frozen, and you'll need bail — crowdfunded by other players or paid off with real money.
 
 ## Stack
-- **Frontend:** Three.js, vanilla JS — hosted on GitHub Pages
+- **Frontend:** vanilla JS, hand-coded canvas isometric renderer — served directly by the Render backend (GitHub Pages was unreliable, see below) at the root URL
 - **Backend:** Node.js + Express — hosted on Render
 - **Database:** Supabase (Postgres), accessed via the publishable/anon key
 
@@ -27,14 +27,14 @@ npm install
 npm start
 ```
 
-**Frontend:** lives in `docs/` (named that specifically so GitHub Pages can serve it — Pages only supports `/` root or `/docs`, not arbitrary folder names). Open `docs/index.html` directly to test locally, or serve it with any static server. Update `API_BASE` in `docs/js/flow.js` to point at your backend.
-
-**Enabling GitHub Pages for this repo:** go to Settings → Pages → under "Build and deployment," set Source to "Deploy from a branch," Branch to `main`, and the folder to `/docs`. Save — the live URL (https://damii-lola.github.io/AbjBoyz/) should work within a minute or two after that.
+**Frontend:** lives in `docs/`. The Render backend (`server.js`) serves these files directly via `express.static` at its own root URL — the whole game is reachable at the Render service's URL with no separate static host needed. GitHub Pages was tried first but repeatedly got stuck in a broken build state, so that approach was dropped. Open `docs/index.html` directly to test locally, or serve it with any static server. Update `API_BASE` in `docs/js/flow.js` to point at your backend if it changes.
 
 ## Current status
 - Device-ID login (no username/password) with live weighted Godfather roll ✅
 - Core job-attempt engine (success chance, payouts, skill growth, EFCC evidence) — now via Postgres RPC for atomicity ✅
 - Bail request + crowdfunded contribution system ✅
 - EFCC fine-to-clear-evidence mechanic ✅
-- Basic Three.js scene (placeholder geometry) ✅
-- Still needed: account-freeze trigger on evidence threshold, reputation decay, real low-poly models + character customization (.glb pending), frontend job-attempt UI
+- Gender-split Godfather paths (male: Senator's Son/Nepo Musician/Yahoo Protégé/Middle Class Maniac/Area Boy; female: Politician's Daughter/Sugar Daddies/Yahoo Boy's GF/The Secretary/Lapo Nerd) ✅
+- Hand-composed isometric canvas renderer (2:1 dimetric camera), currently stripped back to ground grid + real Abuja map image plane, built in deliberate layers rather than parsed from raw OSM data ✅
+- Live multiplayer presence via Supabase Realtime (other players show up on the map, no polling) ✅
+- Still needed: account-freeze trigger on evidence threshold, reputation decay, real building/road layers on the map, character customization (.glb pending), frontend job-attempt UI
