@@ -32,6 +32,7 @@ const camDir = new THREE.Vector3(
 const CAMERA_DISTANCE = 1000;
 
 const view = { targetX: 0, targetZ: 0, scale: 1 };
+let topDownDebug = false; // debug-only: true bird's-eye view, for review screenshots
 
 function updateCamera() {
   const w = container.clientWidth, h = container.clientHeight;
@@ -41,11 +42,17 @@ function updateCamera() {
   camera.right = halfW;
   camera.top = halfH;
   camera.bottom = -halfH;
-  camera.position.set(
-    view.targetX + camDir.x * CAMERA_DISTANCE,
-    camDir.y * CAMERA_DISTANCE,
-    view.targetZ + camDir.z * CAMERA_DISTANCE
-  );
+  if (topDownDebug) {
+    camera.up.set(0, 0, -1);
+    camera.position.set(view.targetX, CAMERA_DISTANCE, view.targetZ);
+  } else {
+    camera.up.set(0, 1, 0);
+    camera.position.set(
+      view.targetX + camDir.x * CAMERA_DISTANCE,
+      camDir.y * CAMERA_DISTANCE,
+      view.targetZ + camDir.z * CAMERA_DISTANCE
+    );
+  }
   camera.lookAt(view.targetX, 0, view.targetZ);
   camera.updateProjectionMatrix();
 }
@@ -508,6 +515,7 @@ function requestRender() {
 }
 window.abjRequestRender = requestRender;
 window.abjSetView = (x, z, scale) => { view.targetX = x; view.targetZ = z; if (scale) view.scale = scale; requestRender(); };
+window.abjSetTopDown = (on) => { topDownDebug = !!on; requestRender(); };
 
 function resize() {
   const w = container.clientWidth, h = container.clientHeight;
