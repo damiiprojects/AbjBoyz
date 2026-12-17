@@ -306,49 +306,51 @@ function buildMosque() {
 
   // Courtyard
   const plazaTex = makeCheckerTexture(11, 7, '#E8A94F', '#F7DFAE');
-  const plaza = new THREE.Mesh(new THREE.PlaneGeometry(190, 120), stdMat(0xffffff, { map: plazaTex, roughness: 0.9 }));
+  const plaza = new THREE.Mesh(new THREE.PlaneGeometry(150, 100), stdMat(0xffffff, { map: plazaTex, roughness: 0.9 }));
   plaza.rotation.x = -Math.PI / 2;
-  plaza.position.set(0, 0.05, 78);
+  plaza.position.set(0, 0.05, 68);
   plaza.receiveShadow = true;
   g.add(plaza);
 
-  // Hall
-  const hallH = 27;
-  const hall = buildFlutedHall(118, 86, hallH, 18, 1.4, 0xE8D4A0);
+  // Hall — sized to the ACTUAL building footprint measured off the map
+  // image itself (pixel-sampled: an ~84m x 84m square, not a guessed size).
+  const hallH = 22;
+  const hall = buildFlutedHall(84, 84, hallH, 16, 1.2, 0xE8D4A0);
   g.add(hall);
-  const roofCap = new THREE.Mesh(new THREE.BoxGeometry(122, 1, 90), stdMat(0xD8C48A));
+  const roofCap = new THREE.Mesh(new THREE.BoxGeometry(88, 1, 88), stdMat(0xD8C48A));
   roofCap.position.y = hallH + 0.5;
   roofCap.castShadow = true;
   roofCap.receiveShadow = true;
   g.add(roofCap);
 
   // Drum + dome
-  const drum = new THREE.Mesh(new THREE.CylinderGeometry(33, 35, 4, 24), stdMat(0x3A3226));
-  drum.position.y = hallH + 3;
+  const drum = new THREE.Mesh(new THREE.CylinderGeometry(24, 25.5, 3.2, 24), stdMat(0x3A3226));
+  drum.position.y = hallH + 2.6;
   drum.castShadow = true;
   g.add(drum);
 
   const domeTex = makeStripeTexture(16, '#E8B23A', '#FFD966');
+  const domeR = 23;
   const dome = new THREE.Mesh(
-    new THREE.SphereGeometry(32, 24, 12, 0, Math.PI * 2, 0, Math.PI / 2),
+    new THREE.SphereGeometry(domeR, 24, 12, 0, Math.PI * 2, 0, Math.PI / 2),
     new THREE.MeshStandardMaterial({ map: domeTex, metalness: 0.3, roughness: 0.35 })
   );
   dome.scale.y = 0.78;
-  dome.position.y = hallH + 5;
+  dome.position.y = hallH + 4.2;
   dome.castShadow = true;
   g.add(dome);
 
-  const domeApexY = hallH + 5 + 32 * 0.78;
-  const finialRod = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 7, 6), stdMat(0x8A7020));
-  finialRod.position.y = domeApexY + 3.5;
-  const finialBall = new THREE.Mesh(new THREE.SphereGeometry(1.3, 10, 8), stdMat(0xFFD966, { metalness: 0.3, roughness: 0.3 }));
-  finialBall.position.y = domeApexY + 7;
+  const domeApexY = hallH + 4.2 + domeR * 0.78;
+  const finialRod = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.25, 5.5, 6), stdMat(0x8A7020));
+  finialRod.position.y = domeApexY + 2.75;
+  const finialBall = new THREE.Mesh(new THREE.SphereGeometry(1, 10, 8), stdMat(0xFFD966, { metalness: 0.3, roughness: 0.3 }));
+  finialBall.position.y = domeApexY + 5.5;
   g.add(finialRod, finialBall);
 
-  // 4 small gold corner accent domes
-  for (const [dx, dz] of [[-48, -34], [48, -34], [48, 34], [-48, 34]]) {
+  // 4 small gold corner accent domes, right at the hall's real corners.
+  for (const [dx, dz] of [[-38, -38], [38, -38], [38, 38], [-38, 38]]) {
     const cd = new THREE.Mesh(
-      new THREE.SphereGeometry(6, 14, 8, 0, Math.PI * 2, 0, Math.PI / 2),
+      new THREE.SphereGeometry(4.5, 14, 8, 0, Math.PI * 2, 0, Math.PI / 2),
       stdMat(0xE8B23A, { metalness: 0.3, roughness: 0.4 })
     );
     cd.scale.y = 0.75;
@@ -357,9 +359,11 @@ function buildMosque() {
     g.add(cd);
   }
 
-  // 4 very tall, slender minarets at the hall's corners
-  for (const [dx, dz] of [[-52, -36], [52, -36], [52, 36], [-52, 36]]) {
-    const m = buildMinaret(112, 0xFBF3E2, 0xFFD23F);
+  // 4 very tall, slender minarets at the hall's real corners — minaret
+  // height isn't constrained by the footprint (they tower well above it
+  // in the real building too), so they stay tall relative to the hall.
+  for (const [dx, dz] of [[-40, -40], [40, -40], [40, 40], [-40, 40]]) {
+    const m = buildMinaret(98, 0xFBF3E2, 0xFFD23F);
     m.position.set(dx, 0, dz);
     g.add(m);
   }
@@ -367,7 +371,7 @@ function buildMosque() {
   return g;
 }
 
-landmarksGroup.add((() => { const m = buildMosque(); m.position.set(-587, 0, 256); return m; })());
+landmarksGroup.add((() => { const m = buildMosque(); m.position.set(-583, 0, 252); return m; })());
 
 // ---- Render loop (on-demand, same pattern as the old 2D version) ----
 let renderQueued = false;
