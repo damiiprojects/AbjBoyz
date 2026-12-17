@@ -428,6 +428,38 @@ function pruneToMainConnectedNetwork(rawSegments, roundabouts) {
   return { segments: keptSegments, roundabouts: keptRoundabouts };
 }
 
+// Our bounding box cut every OSM way off wherever it crossed the fetch
+// box's edge, which leaves short, ragged dead-end fragments that don't
+// lead anywhere — a street that just stops mid-air. Iteratively strips
+// any short (<40m) dead-end chain, so a stub keeps getting eaten back
+// until what's left is either long enough to be a real street or it's
+// gone; a dead end that's actually a roundabout spoke is left alone.
+function pruneShortDeadEnds(segments, roundabouts) {
+  const MAX_STUB = 40;
+  const key = (x, z) => Math.round(x * 2) + ',' + Math.round(z * 2);
+  const nearRoundabout = (x, z) => roundabouts.some((r) => Math.hypot(x - r.cx, z - r.cz) < r.radius + 6);
+  let segs = segments;
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const deg = new Map();
+    segs.forEach((s) => {
+      const k1 = key(s.x1, s.z1), k2 = key(s.x2, s.z2);
+      deg.set(k1, (deg.get(k1) || 0) + 1);
+      deg.set(k2, (deg.get(k2) || 0) + 1);
+    });
+    segs = segs.filter((s) => {
+      const len = Math.hypot(s.x2 - s.x1, s.z2 - s.z1);
+      if (len >= MAX_STUB) return true;
+      const leafAt1 = deg.get(key(s.x1, s.z1)) === 1 && !nearRoundabout(s.x1, s.z1);
+      const leafAt2 = deg.get(key(s.x2, s.z2)) === 1 && !nearRoundabout(s.x2, s.z2);
+      if (leafAt1 || leafAt2) { changed = true; return false; }
+      return true;
+    });
+  }
+  return segs;
+}
+
 // Turns each OSM way's point chain into individual straight segments
 // between consecutive points — this *is* the real street graph; nothing
 // here invents a path, it just breaks each polyline into drawable pieces.
@@ -441,6 +473,141 @@ function waysToSegments(ways) {
     }
   });
   return segments;
+}
+
+// ---- Bridges ----
+// Two roads that cross without sharing a mapped OSM node aren't a real
+// at-grade junction — either the data just doesn't record one, or (as
+// with Abuja's real elevated interchanges) they genuinely don't meet at
+// ground level. Either way, drawing them as two flat strips overlapping
+// is wrong on screen, so any such crossing gets a real grade separation:
+// one road rises onto a short flat deck on piers, clears the other, and
+// comes back down, the same shape as a real overpass.
+const BRIDGE_HEIGHT = 5;
+const BRIDGE_RAMP = 18;
+const BRIDGE_HALF_SPAN = 12;
+const BRIDGE_DECK_COLOR = 0xbdb8ab;
+
+// Where two infinite lines through segments a and b cross, as fractions
+// (t along a, u along b) of each segment's own length — null if parallel
+// or if the crossing isn't strictly inside both (i.e. it's an endpoint
+// meeting, which is a real junction, not a crossing).
+function segmentCrossing(a, b) {
+  const d = (a.x1 - a.x2) * (b.z1 - b.z2) - (a.z1 - a.z2) * (b.x1 - b.x2);
+  if (Math.abs(d) < 1e-9) return null;
+  const t = ((a.x1 - b.x1) * (b.z1 - b.z2) - (a.z1 - b.z1) * (b.x1 - b.x2)) / d;
+  const u = ((a.x1 - b.x1) * (a.z1 - a.z2) - (a.z1 - b.z1) * (a.x1 - a.x2)) / d;
+  if (t <= 0.03 || t >= 0.97 || u <= 0.03 || u >= 0.97) return null;
+  return { x: a.x1 + t * (a.x2 - a.x1), z: a.z1 + t * (a.z2 - a.z1), t, u };
+}
+
+// Finds every true interior crossing in the network and decides, for
+// each, which segment gets lifted onto a bridge: major beats minor, and
+// between two of the same class the longer (more likely "through") road
+// wins. Returns a Map from segment index -> list of {start, end} spans
+// (in meters along that segment) that need to clear something.
+function findBridgeSpans(segments, roundabouts) {
+  const lens = segments.map((s) => Math.hypot(s.x2 - s.x1, s.z2 - s.z1));
+  const spans = new Map();
+  for (let i = 0; i < segments.length; i++) {
+    const a = segments[i];
+    for (let j = i + 1; j < segments.length; j++) {
+      const b = segments[j];
+      if (Math.max(a.x1, a.x2) < Math.min(b.x1, b.x2) - 2 || Math.min(a.x1, a.x2) > Math.max(b.x1, b.x2) + 2) continue;
+      if (Math.max(a.z1, a.z2) < Math.min(b.z1, b.z2) - 2 || Math.min(a.z1, a.z2) > Math.max(b.z1, b.z2) + 2) continue;
+      const hit = segmentCrossing(a, b);
+      if (!hit) continue;
+      if (roundabouts.some((r) => Math.hypot(hit.x - r.cx, hit.z - r.cz) < r.radius + 5)) continue;
+      let overIdx;
+      if (a.cls !== b.cls) overIdx = a.cls === 'major' ? i : j;
+      else overIdx = lens[i] >= lens[j] ? i : j;
+      const t = overIdx === i ? hit.t * lens[i] : hit.u * lens[j];
+      if (!spans.has(overIdx)) spans.set(overIdx, []);
+      spans.get(overIdx).push({ start: t - BRIDGE_HALF_SPAN, end: t + BRIDGE_HALF_SPAN });
+    }
+  }
+  return spans;
+}
+
+// Places a (possibly tilted) road piece between two 3D points — same
+// idea as placeMajorRoad/placeLocalStreet, but the piece can rise or
+// fall, which is all a ramp or a bridge deck actually is.
+function placeRoadSpan3D(x1, z1, y1, x2, z2, y2, width, builder) {
+  const dx = x2 - x1, dz = z2 - z1, dy = y2 - y1;
+  const horiz = Math.hypot(dx, dz);
+  const slopeLen = Math.hypot(horiz, dy);
+  if (slopeLen < 0.3) return;
+  const yaw = Math.atan2(dz, dx);
+  const pitch = Math.atan2(dy, horiz);
+  const inner = new THREE.Group();
+  inner.add(builder(slopeLen, width));
+  inner.rotation.z = pitch;
+  const outer = new THREE.Group();
+  outer.add(inner);
+  outer.position.set((x1 + x2) / 2, (y1 + y2) / 2, (z1 + z2) / 2);
+  outer.rotation.y = -yaw;
+  ROAD_GROUP.add(outer);
+}
+
+// Concrete piers under a flat elevated deck span, evenly spaced.
+function addBridgePiers(x1, z1, x2, z2, height) {
+  const len = Math.hypot(x2 - x1, z2 - z1);
+  const count = Math.max(1, Math.round(len / 16));
+  for (let k = 0; k <= count; k++) {
+    const t = count === 0 ? 0.5 : k / count;
+    const pier = mesh(new THREE.CylinderGeometry(1.1, 1.3, height, 10), BRIDGE_DECK_COLOR);
+    pier.position.set(x1 + (x2 - x1) * t, height / 2, z1 + (z2 - z1) * t);
+    ROAD_GROUP.add(pier);
+  }
+}
+
+// Renders one network segment, routing it up over a bridge deck (ramp,
+// flat span, ramp back down) wherever it needs to clear another road,
+// and flat as usual everywhere else. The segment's own two endpoints
+// always stay at ground level, so this never breaks its join with
+// whatever it's connected to.
+function placeSegmentWithBridges(s, len, rawSpans, width) {
+  if (!rawSpans || !rawSpans.length) {
+    if (s.cls === 'major') placeMajorRoad(s.x1, s.z1, s.x2, s.z2, width);
+    else placeLocalStreet(s.x1, s.z1, s.x2, s.z2, width);
+    return;
+  }
+  const sorted = rawSpans.map((sp) => ({ start: Math.max(0, sp.start), end: Math.min(len, sp.end) }))
+    .filter((sp) => sp.end > sp.start)
+    .sort((a, b) => a.start - b.start);
+  const merged = [];
+  sorted.forEach((sp) => {
+    const last = merged[merged.length - 1];
+    if (last && sp.start - last.end < BRIDGE_RAMP * 1.2) last.end = Math.max(last.end, sp.end);
+    else merged.push({ ...sp });
+  });
+
+  const pts = [{ t: 0, h: 0 }];
+  merged.forEach((sp) => {
+    pts.push({ t: Math.max(0, sp.start - BRIDGE_RAMP), h: 0 });
+    pts.push({ t: sp.start, h: BRIDGE_HEIGHT });
+    pts.push({ t: sp.end, h: BRIDGE_HEIGHT });
+    pts.push({ t: Math.min(len, sp.end + BRIDGE_RAMP), h: 0 });
+  });
+  pts.push({ t: len, h: 0 });
+  pts.sort((a, b) => a.t - b.t);
+  const cleaned = [];
+  pts.forEach((p) => {
+    const t = Math.max(0, Math.min(len, p.t));
+    const last = cleaned[cleaned.length - 1];
+    if (last && t - last.t < 0.4) last.h = p.h; else cleaned.push({ t, h: p.h });
+  });
+
+  const ux = (s.x2 - s.x1) / len, uz = (s.z2 - s.z1) / len;
+  const builderFn = s.cls === 'major' ? buildMajorRoad : buildLocalStreet;
+  for (let k = 0; k < cleaned.length - 1; k++) {
+    const a = cleaned[k], b = cleaned[k + 1];
+    if (b.t - a.t < 0.4) continue;
+    const ax = s.x1 + ux * a.t, az = s.z1 + uz * a.t;
+    const bx = s.x1 + ux * b.t, bz = s.z1 + uz * b.t;
+    placeRoadSpan3D(ax, az, a.h, bx, bz, b.h, width, builderFn);
+    if (a.h >= BRIDGE_HEIGHT - 0.01 && b.h >= BRIDGE_HEIGHT - 0.01) addBridgePiers(ax, az, bx, bz, a.h);
+  }
 }
 
 async function loadRealRoadNetwork() {
@@ -511,16 +678,20 @@ async function loadRealRoadNetwork() {
     if (!swallowed) snappedSegments.push(seg);
   });
 
-  const { segments: NETWORK, roundabouts: ROUNDABOUTS } = pruneToMainConnectedNetwork(snappedSegments, roundabouts);
+  const pruned = pruneToMainConnectedNetwork(snappedSegments, roundabouts);
+  const NETWORK = pruneShortDeadEnds(pruned.segments, pruned.roundabouts);
+  const ROUNDABOUTS = pruned.roundabouts;
 
   ROUNDABOUTS.forEach(({ cx, cz, radius }) => {
     const ring = buildRoundabout(radius, ROAD_WIDTH.minor + 2);
     ring.position.set(cx, 0, cz);
     ROAD_GROUP.add(ring);
   });
-  NETWORK.forEach((s) => {
-    if (s.cls === 'major') placeMajorRoad(s.x1, s.z1, s.x2, s.z2, ROAD_WIDTH.major);
-    else placeLocalStreet(s.x1, s.z1, s.x2, s.z2, ROAD_WIDTH.minor);
+  const bridgeSpans = findBridgeSpans(NETWORK, ROUNDABOUTS);
+  NETWORK.forEach((s, i) => {
+    const len = Math.hypot(s.x2 - s.x1, s.z2 - s.z1);
+    const width = s.cls === 'major' ? ROAD_WIDTH.major : ROAD_WIDTH.minor;
+    placeSegmentWithBridges(s, len, bridgeSpans.get(i), width);
   });
 
   window.abjRoadNetwork = NETWORK;
