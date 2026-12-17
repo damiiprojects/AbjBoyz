@@ -188,6 +188,39 @@ function isRoadMaterial(mat) {
   return n.includes('ASPHALT') || n.includes('ROAD_MARKING') || n.includes('ROAD MARKING');
 }
 
+// ASPHALT isn't exclusive to roads — OSM2World also uses it for parking
+// lots, courtyards and other paved compounds, which show up as big blobby
+// slabs rather than a narrow strip. Tell the two apart by shape: do a
+// quick 2D (XZ) PCA over the mesh's own vertices and measure the minor
+// axis — a real road stays narrow along it however long or curved it is,
+// while a paved yard/lot is wide in both directions.
+const MAX_ROAD_HALF_WIDTH = 10; // meters; generous for a dual carriageway + shoulders
+function minorAxisHalfWidth(mesh) {
+  const pos = mesh.geometry.getAttribute('position');
+  if (!pos) return 0;
+  mesh.updateMatrixWorld(true);
+  const v = new THREE.Vector3();
+  let sx = 0, sz = 0, n = pos.count;
+  const xs = new Array(n), zs = new Array(n);
+  for (let i = 0; i < n; i++) {
+    v.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld);
+    xs[i] = v.x; zs[i] = v.z;
+    sx += v.x; sz += v.z;
+  }
+  const mx = sx / n, mz = sz / n;
+  let sxx = 0, szz = 0, sxz = 0;
+  for (let i = 0; i < n; i++) {
+    const dx = xs[i] - mx, dz = zs[i] - mz;
+    sxx += dx * dx; szz += dz * dz; sxz += dx * dz;
+  }
+  sxx /= n; szz /= n; sxz /= n;
+  const trace = sxx + szz;
+  const det = sxx * szz - sxz * sxz;
+  const disc = Math.sqrt(Math.max(0, (trace * trace) / 4 - det));
+  const minEigen = Math.max(0, trace / 2 - disc);
+  return 2 * Math.sqrt(minEigen); // ~characteristic half-width across the minor axis
+}
+
 new GLTFLoader().load(
   'data/abuja.glb',
   (gltf) => {
@@ -198,7 +231,8 @@ new GLTFLoader().load(
     model.traverse((obj) => {
       if (!obj.isMesh) return;
       const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-      if (mats.some(isRoadMaterial)) {
+      const roadMat = mats.some(isRoadMaterial);
+      if (roadMat && minorAxisHalfWidth(obj) <= MAX_ROAD_HALF_WIDTH) {
         obj.castShadow = true;
         obj.receiveShadow = true;
       } else {
