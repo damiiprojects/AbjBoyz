@@ -361,9 +361,11 @@ function pointSegmentDistance(px, pz, x1, z1, x2, z2) {
 
 // Groups segment endpoints that land within `radius` of each other — real
 // OSM junctions share the exact same node, so these cluster at distance 0.
-// A group of 3+ major-road endpoints gets a roundabout instead of a plain
-// crossing (a stylistic choice, same as the rest of this project's roads —
-// most of these are ordinary junctions in reality, not actual roundabouts).
+// A through-road that OSM splits into several ways still only contributes
+// 2 collinear endpoints to its junction, so an ordinary T/Y junction (one
+// through-road + one branch) clusters at 3. Only a genuine multi-arm
+// confluence — 5 or more endpoints meeting at one point — gets a
+// roundabout; smaller clusters stay plain crossings.
 function clusterEndpoints(segs, radius) {
   const points = [];
   segs.forEach((s, i) => { points.push({ x: s.x1, z: s.z1, i, end: 1 }); points.push({ x: s.x2, z: s.z2, i, end: 2 }); });
@@ -446,15 +448,41 @@ async function loadRealRoadNetwork() {
   const data = await res.json();
   const rawSegments = waysToSegments(data.ways);
 
-  // Roundabouts at real junctions where 3+ major roads meet (see
-  // clusterEndpoints' comment on why this is a stylistic call, not a claim
-  // every one of these is an actual roundabout in reality).
+  // Roundabouts only at real multi-arm confluences (see clusterEndpoints'
+  // comment); an ordinary T/Y junction stays a plain crossing.
   const majorOnly = rawSegments.filter((s) => s.cls === 'major');
+  let clusters = clusterEndpoints(majorOnly, 6).filter((g) => g.length >= 5);
+  const clusterCenter = (g) => ({
+    cx: g.reduce((s, p) => s + p.x, 0) / g.length,
+    cz: g.reduce((s, p) => s + p.z, 0) / g.length,
+  });
+
+  // A single real interchange can produce several nearby node clusters
+  // (e.g. a short slip road between two close junctions), which would
+  // otherwise draw as separate, overlapping roundabout rings. Merge any
+  // clusters whose centers land within 70m into one.
+  const MERGE_DIST = 70;
+  let merged = true;
+  while (merged) {
+    merged = false;
+    outer: for (let i = 0; i < clusters.length; i++) {
+      const ci = clusterCenter(clusters[i]);
+      for (let j = i + 1; j < clusters.length; j++) {
+        const cj = clusterCenter(clusters[j]);
+        if (Math.hypot(ci.cx - cj.cx, ci.cz - cj.cz) < MERGE_DIST) {
+          clusters[i] = clusters[i].concat(clusters[j]);
+          clusters.splice(j, 1);
+          merged = true;
+          break outer;
+        }
+      }
+    }
+  }
+
   const roundabouts = [];
-  clusterEndpoints(majorOnly, 6).filter((g) => g.length >= 3).forEach((group) => {
-    const cx = group.reduce((s, p) => s + p.x, 0) / group.length;
-    const cz = group.reduce((s, p) => s + p.z, 0) / group.length;
-    const radius = Math.min(40, 14 + 3 * group.length);
+  clusters.forEach((group) => {
+    const { cx, cz } = clusterCenter(group);
+    const radius = Math.min(48, 14 + 2 * group.length);
     group.forEach((p) => {
       const s = majorOnly[p.i];
       const farX = p.end === 1 ? s.x2 : s.x1, farZ = p.end === 1 ? s.z2 : s.z1;
