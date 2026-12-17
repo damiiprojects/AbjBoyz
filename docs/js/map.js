@@ -352,60 +352,21 @@ function placeCulDeSacBulb(x, z, radius) {
   ROAD_GROUP.add(bulb);
 }
 
-// Fills a rotated rectangle (half-extents halfU x halfV around cx,cz,
-// rotated rotationDeg) with an irregular local-street grid: parallel lines
-// along two perpendicular local axes, randomly spaced, a fraction of them
-// cut short into dead ends (with a cul-de-sac bulb) instead of spanning
-// edge to edge — this is what breaks up the "stamped-out grid" look.
-function buildDistrictGrid(cx, cz, halfU, halfV, rotationDeg, opts) {
-  const r = rotationDeg * Math.PI / 180;
-  const ux = Math.cos(r), uz = Math.sin(r);
-  const vx = -Math.sin(r), vz = Math.cos(r);
-  const toWorld = (u, v) => [cx + ux * u + vx * v, cz + uz * u + vz * v];
-  const spacingMin = (opts && opts.spacingMin) || 26;
-  const spacingMax = (opts && opts.spacingMax) || 42;
-  const deadEndChance = (opts && opts.deadEndChance) ?? 0.3;
-
-  for (let v = -halfV + rand(10, spacingMax); v < halfV - 8; v += rand(spacingMin, spacingMax)) {
-    let u0 = -halfU, u1 = halfU;
-    const endsAtEdge0 = cityRng() >= deadEndChance, endsAtEdge1 = cityRng() >= deadEndChance;
-    if (!endsAtEdge0) u0 = rand(-halfU * 0.2, halfU * 0.5);
-    if (!endsAtEdge1) u1 = rand(Math.max(u0 + halfU * 0.3, u0 + 20), halfU);
-    const [x0, z0] = toWorld(u0, v), [x1, z1] = toWorld(u1, v);
-    placeLocalStreet(x0, z0, x1, z1, LOCAL_STREET_W);
-    if (!endsAtEdge0) placeCulDeSacBulb(x0, z0, LOCAL_STREET_W * 0.85);
-    if (!endsAtEdge1) placeCulDeSacBulb(x1, z1, LOCAL_STREET_W * 0.85);
-  }
-  for (let u = -halfU + rand(10, spacingMax); u < halfU - 8; u += rand(spacingMin, spacingMax)) {
-    let v0 = -halfV, v1 = halfV;
-    const endsAtEdge0 = cityRng() >= deadEndChance, endsAtEdge1 = cityRng() >= deadEndChance;
-    if (!endsAtEdge0) v0 = rand(-halfV * 0.2, halfV * 0.5);
-    if (!endsAtEdge1) v1 = rand(Math.max(v0 + halfV * 0.3, v0 + 20), halfV);
-    const [x0, z0] = toWorld(u, v0), [x1, z1] = toWorld(u, v1);
-    placeLocalStreet(x0, z0, x1, z1, LOCAL_STREET_W);
-    if (!endsAtEdge0) placeCulDeSacBulb(x0, z0, LOCAL_STREET_W * 0.85);
-    if (!endsAtEdge1) placeCulDeSacBulb(x1, z1, LOCAL_STREET_W * 0.85);
-  }
-}
-
-// ---- Major network: roundabout hubs + angled arterials ----
-// Several roundabout junctions, joined by arterials that meet them (and
-// each other) at whatever angle the straight line between them makes —
-// not forced to a compass grid — with independent neighborhood grids
-// filling the gaps between. This is the organic-growth layout, as opposed
-// to the single stamped-out rectangular grid this replaces.
-const HUB = {
-  gateway:   { x: 430, z: -480, r: 34 }, // NE gateway roundabout
-  east:      { x: 650, z: -60,  r: 24 },
-  central:   { x: 60,  z: 20,   r: 44 }, // main hub — most arterials meet here
-  west:      { x: -560, z: -40, r: 22 },
-  southwest: { x: -260, z: 380, r: 28 },
-};
+// ---- Procedural road network ----
+// Nothing below places a street by its coordinates. Major roads start from
+// a few seed points and grow outward step by step (slight random turn each
+// step, occasional ~90° fork into another major road); every so often along
+// its length a major road spawns a minor side-street branch, and each of
+// those can itself branch a couple more times, shrinking and getting less
+// likely to continue each generation, same shape as an L-system. Every new
+// segment is checked against every segment already placed and trimmed back
+// to the first one it actually crosses, so what comes out the other end is
+// one connected graph, not a pile of overlapping lines. The RNG is seeded
+// (cityRng, defined above), so this is irregular but identical every load.
 
 // A major arterial is a true dual carriageway (two one-way strips either
-// side of a median), same as the named avenues — this is what makes the
-// primary routes through the city read as doubled lines, same as the
-// reference layout, instead of one undifferentiated width for everything.
+// side of a median), same as the named avenues; a minor road is the plain
+// single-strip local street.
 function placeDualCarriageway(x1, z1, x2, z2, laneWidth) {
   const dx = x2 - x1, dz = z2 - z1;
   const dist = Math.hypot(dx, dz);
@@ -417,47 +378,156 @@ function placeDualCarriageway(x1, z1, x2, z2, laneWidth) {
   });
 }
 
-function connectHubs(a, b, width, dual) {
-  const dx = b.x - a.x, dz = b.z - a.z;
-  const dist = Math.hypot(dx, dz);
-  const ux = dx / dist, uz = dz / dist;
-  // Trim each end back from the roundabout center to its rim (+ a small
-  // gap) so the carriageway meets the ring tangent to it, same as before.
-  const x0 = a.x + ux * (a.r + 6), z0 = a.z + uz * (a.r + 6);
-  const x1 = b.x - ux * (b.r + 6), z1 = b.z - uz * (b.r + 6);
-  if (dual) placeDualCarriageway(x0, z0, x1, z1, width);
-  else placeStraightRoad(x0, z0, x1, z1, width);
+// Standard segment/segment intersection test, returning the crossing point
+// and how far along a-b it falls (t in 0..1), or null if they don't cross
+// within their interiors (a small margin excludes touching endpoints, which
+// are joins, not crossings).
+function segmentIntersection(ax, az, bx, bz, cx, cz, dx, dz) {
+  const rX = bx - ax, rZ = bz - az;
+  const sX = dx - cx, sZ = dz - cz;
+  const denom = rX * sZ - rZ * sX;
+  if (Math.abs(denom) < 1e-9) return null;
+  const t = ((cx - ax) * sZ - (cz - az) * sX) / denom;
+  const u = ((cx - ax) * rZ - (cz - az) * rX) / denom;
+  if (t > 0.02 && t < 0.98 && u > 0.02 && u < 0.98) {
+    return { t, x: ax + t * rX, z: az + t * rZ };
+  }
+  return null;
 }
 
-Object.values(HUB).forEach((h) => {
-  const ring = buildRoundabout(h.r, CROSS_STREET_W + 2);
-  ring.position.set(h.x, 0, h.z);
+function growRoadNetwork() {
+  const segments = []; // { x1, z1, x2, z2, cls: 'major'|'minor', deadEnd }
+  const MAX_SEGMENTS = 320;
+  const queue = [];
+
+  const SEED_COUNT = 6;
+  for (let i = 0; i < SEED_COUNT; i++) {
+    const angle = (i / SEED_COUNT) * Math.PI * 2 + rand(-0.25, 0.25);
+    queue.push({ x: 0, z: 0, angle, length: rand(140, 230), cls: 'major', depth: 0 });
+  }
+
+  // Lays (x1,z1) for `length` at `angle`, trimming it back to the first
+  // already-placed segment it crosses. Returns null if what's left is too
+  // short to bother with.
+  function placeAndTrim(x1, z1, angle, length, cls) {
+    let x2 = x1 + Math.cos(angle) * length;
+    let z2 = z1 + Math.sin(angle) * length;
+    let hit = false;
+    for (const s of segments) {
+      const crossing = segmentIntersection(x1, z1, x2, z2, s.x1, s.z1, s.x2, s.z2);
+      if (crossing) {
+        const trimmedLen = Math.hypot(crossing.x - x1, crossing.z - z1);
+        if (trimmedLen < length) { length = trimmedLen; x2 = crossing.x; z2 = crossing.z; hit = true; }
+      }
+    }
+    if (length < 10) return null;
+    return { x1, z1, x2, z2, angle, length, cls, hit };
+  }
+
+  let guard = 0;
+  while (queue.length && segments.length < MAX_SEGMENTS && guard++ < 6000) {
+    const seg = queue.shift();
+    const placed = placeAndTrim(seg.x, seg.z, seg.angle, seg.length, seg.cls);
+    if (!placed) continue;
+    placed.deadEnd = false;
+    segments.push(placed);
+
+    if (seg.cls === 'major') {
+      // Keep the road going (slight heading drift), and occasionally fork a
+      // new major road off it at roughly a right angle — a highway
+      // interchange, not a street corner.
+      if (!placed.hit && cityRng() < 0.85 && seg.depth < 10) {
+        queue.push({ x: placed.x2, z: placed.z2, angle: seg.angle + rand(-0.18, 0.18), length: rand(110, 200) * Math.pow(0.9, seg.depth), cls: 'major', depth: seg.depth + 1 });
+      }
+      if (!placed.hit && cityRng() < 0.22 && seg.depth < 10) {
+        const turn = cityRng() < 0.5 ? Math.PI / 2 : -Math.PI / 2;
+        queue.push({ x: placed.x2, z: placed.z2, angle: seg.angle + turn + rand(-0.2, 0.2), length: rand(90, 170), cls: 'major', depth: seg.depth + 1 });
+      }
+      // Minor side streets peel off either side at intervals along it.
+      for (let d = rand(16, 26); d < placed.length - 10; d += rand(22, 36)) {
+        const bx = placed.x1 + Math.cos(seg.angle) * d, bz = placed.z1 + Math.sin(seg.angle) * d;
+        [Math.PI / 2, -Math.PI / 2].forEach((turn) => {
+          if (cityRng() < 0.6) queue.push({ x: bx, z: bz, angle: seg.angle + turn + rand(-0.12, 0.12), length: rand(28, 65), cls: 'minor', depth: 0 });
+        });
+      }
+    } else {
+      // Minor roads shrink and get less likely to continue each generation;
+      // once one stops without having run into anything, that's a dead end
+      // and gets a cul-de-sac bulb when it's drawn.
+      let continued = false;
+      if (!placed.hit && cityRng() < 0.55 && seg.depth < 3) {
+        queue.push({ x: placed.x2, z: placed.z2, angle: seg.angle + rand(-0.3, 0.3), length: placed.length * rand(0.6, 0.9), cls: 'minor', depth: seg.depth + 1 });
+        continued = true;
+      }
+      if (!placed.hit && cityRng() < 0.3 && seg.depth < 2) {
+        const turn = cityRng() < 0.5 ? Math.PI / 2 : -Math.PI / 2;
+        queue.push({ x: placed.x2, z: placed.z2, angle: seg.angle + turn + rand(-0.2, 0.2), length: rand(24, 50), cls: 'minor', depth: seg.depth + 1 });
+        continued = true;
+      }
+      placed.deadEnd = !placed.hit && !continued;
+    }
+  }
+  return segments;
+}
+
+// Groups segment endpoints that land within `radius` of each other — these
+// are the network's junctions. A group of 3+ major-road endpoints is where
+// a roundabout goes instead of a plain crossing.
+function clusterEndpoints(segs, radius) {
+  const points = [];
+  segs.forEach((s, i) => { points.push({ x: s.x1, z: s.z1, i, end: 1 }); points.push({ x: s.x2, z: s.z2, i, end: 2 }); });
+  const used = new Array(points.length).fill(false);
+  const clusters = [];
+  for (let a = 0; a < points.length; a++) {
+    if (used[a]) continue;
+    const group = [points[a]];
+    used[a] = true;
+    for (let b = a + 1; b < points.length; b++) {
+      if (used[b]) continue;
+      if (Math.hypot(points[b].x - points[a].x, points[b].z - points[a].z) < radius) { group.push(points[b]); used[b] = true; }
+    }
+    clusters.push(group);
+  }
+  return clusters;
+}
+
+const NETWORK = growRoadNetwork();
+const majorSegs = NETWORK.filter((s) => s.cls === 'major');
+const minorSegs = NETWORK.filter((s) => s.cls === 'minor');
+
+// Place a roundabout at every major-road junction with 3+ roads meeting,
+// then pull each of those roads' endpoints back to the roundabout's rim
+// (+ a small gap) so they meet it tangent to the ring instead of driving
+// through the island.
+clusterEndpoints(majorSegs, 10).filter((g) => g.length >= 3).forEach((group) => {
+  const cx = group.reduce((s, p) => s + p.x, 0) / group.length;
+  const cz = group.reduce((s, p) => s + p.z, 0) / group.length;
+  const radius = Math.min(42, 15 + 3 * group.length);
+
+  group.forEach((p) => {
+    const s = majorSegs[p.i];
+    const farX = p.end === 1 ? s.x2 : s.x1, farZ = p.end === 1 ? s.z2 : s.z1;
+    const dx = farX - cx, dz = farZ - cz;
+    const dist = Math.hypot(dx, dz) || 1;
+    const nx = cx + (dx / dist) * (radius + 6), nz = cz + (dz / dist) * (radius + 6);
+    if (p.end === 1) { s.x1 = nx; s.z1 = nz; } else { s.x2 = nx; s.z2 = nz; }
+  });
+
+  const ring = buildRoundabout(radius, CROSS_STREET_W + 2);
+  ring.position.set(cx, 0, cz);
   ROAD_GROUP.add(ring);
 });
 
-connectHubs(HUB.gateway, HUB.central, AVENUE_CARRIAGE_W, true);
-connectHubs(HUB.gateway, HUB.east, CROSS_STREET_W, false);
-connectHubs(HUB.central, HUB.east, CROSS_STREET_W, false);
-connectHubs(HUB.central, HUB.west, AVENUE_CARRIAGE_W, true);
-connectHubs(HUB.central, HUB.southwest, CROSS_STREET_W, false);
-connectHubs(HUB.west, HUB.southwest, CROSS_STREET_W, false);
+majorSegs.forEach((s) => {
+  if (Math.hypot(s.x2 - s.x1, s.z2 - s.z1) < 8) return; // swallowed entirely by a roundabout trim
+  placeDualCarriageway(s.x1, s.z1, s.x2, s.z2, AVENUE_CARRIAGE_W);
+});
+minorSegs.forEach((s) => {
+  placeLocalStreet(s.x1, s.z1, s.x2, s.z2, LOCAL_STREET_W);
+  if (s.deadEnd) placeCulDeSacBulb(s.x2, s.z2, LOCAL_STREET_W * 0.85);
+});
 
-// One long arterial cutting diagonally across the whole network, entering
-// off the north edge and exiting past the southwest hub — the kind of
-// through-road a grown city has regardless of the local grid underneath it.
-placeDualCarriageway(260, -700, -420, 620, AVENUE_CARRIAGE_W);
-
-// Neighborhood grids between the hubs, each at its own rotation so blocks
-// never line up across a hub-to-hub gap — named loosely after their
-// position, same as a resident would describe them, not as formal zones.
-buildDistrictGrid(230, -260, 170, 150, -18, { spacingMin: 24, spacingMax: 40 });   // between gateway & central
-buildDistrictGrid(380, 130, 160, 150, 24, { spacingMin: 26, spacingMax: 42 });     // between central & east
-buildDistrictGrid(-220, -170, 190, 170, 14, { spacingMin: 24, spacingMax: 38 });   // between central & west
-buildDistrictGrid(-140, 230, 170, 150, -26, { spacingMin: 22, spacingMax: 36 });   // between west & southwest
-buildDistrictGrid(150, 320, 170, 150, 8, { spacingMin: 24, spacingMax: 40 });      // south of central
-buildDistrictGrid(640, -320, 110, 130, 32, { spacingMin: 20, spacingMax: 34 });    // far east pocket
-
-window.abjHubs = HUB;
+window.abjRoadNetwork = NETWORK;
 
 // ---- Landmarks (empty for now — nothing built on the plain yet) ----
 const landmarksGroup = new THREE.Group();
