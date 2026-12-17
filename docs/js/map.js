@@ -311,58 +311,153 @@ function placeStraightRoad(x1, z1, x2, z2, width) {
   return road;
 }
 
-// ---- Central Area layout ----
-// Three parallel ceremonial avenues run north-south (+Z), spaced like the
-// real boulevard grid (~170m between centerlines). Each is a dual
-// carriageway split by a planted median. A roundabout sits at the
-// Z = -AVENUE_HALF_LEN end (the Three Arms Zone / ceremonial gateway side);
-// four cross streets tie the avenues together along their length.
-const AVENUE_SPACING = 170;
-const AVENUE_HALF_LEN = 450;
-const AVENUE_NAMES = ['Independence Avenue', 'Constitution Avenue', 'Shehu Shagari Way'];
-const CROSS_STREET_ZS = [-250, -50, 150, 350];
-const ROUNDABOUT_Z = -AVENUE_HALF_LEN;
-const ROUNDABOUT_OUTER_R = 46; // scaled near a real large multilane Abuja roundabout
-const ROUNDABOUT_RING_W = CROSS_STREET_W + 2;
+// ---- Deterministic "organic" jitter ----
+// A real grown city's side streets are never a clean rectangular grid —
+// they come in at their own angle per neighborhood, with dead ends and
+// cul-de-sacs. Math.random() would reshuffle the whole city on every page
+// load, so this is seeded: same layout every time, still irregular.
+function mulberry32(seed) {
+  return function () {
+    seed |= 0; seed = (seed + 0x6D2B79F5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const cityRng = mulberry32(0xA6111217);
+function rand(min, max) { return min + cityRng() * (max - min); }
 
-const avenueXs = AVENUE_NAMES.map((_, i) => (i - (AVENUE_NAMES.length - 1) / 2) * AVENUE_SPACING);
-const MIDDLE_AVENUE_I = 1; // Constitution Avenue — the one that feeds the roundabout head-on
+const LOCAL_STREET_W = LANE_W * 1.6; // ordinary neighborhood street, 1 lane either way
 
-// Each avenue is two one-way carriageways either side of a median, running
-// north from AVENUE_HALF_LEN down to just short of the roundabout's outer
-// rim at the southern end — the carriageway meets the ring road tangent to
-// it rather than driving through the island. The two outer avenues tie
-// back into the ceremonial end via the cross streets instead of entering
-// the circle directly.
-avenueXs.forEach((x) => {
-  const southZ = ROUNDABOUT_Z + ROUNDABOUT_OUTER_R + 6;
-  const northZ = AVENUE_HALF_LEN;
-  const length = northZ - southZ;
-  const centerZ = (northZ + southZ) / 2;
+// A neighborhood street: asphalt only, no lane markings — kept deliberately
+// plain (unlike the named avenues/arterials) since a dense organic grid
+// needs hundreds of these, and markings on all of them would be clutter
+// with no payoff at this zoom.
+function buildLocalStreet(length, width) {
+  return mesh(new THREE.BoxGeometry(length, 0.5, width), ROAD_ASPHALT, { cast: false });
+}
+function placeLocalStreet(x1, z1, x2, z2, width) {
+  const length = Math.hypot(x2 - x1, z2 - z1);
+  if (length < 5) return;
+  const angle = Math.atan2(z2 - z1, x2 - x1);
+  const road = buildLocalStreet(length, width);
+  road.position.set((x1 + x2) / 2, 0.08, (z1 + z2) / 2);
+  road.rotation.y = -angle;
+  ROAD_GROUP.add(road);
+}
+// The paved turning circle at the end of a dead-end street.
+function placeCulDeSacBulb(x, z, radius) {
+  const bulb = mesh(new THREE.CylinderGeometry(radius, radius, 0.5, 16), ROAD_ASPHALT, { cast: false });
+  bulb.position.set(x, 0.08, z);
+  ROAD_GROUP.add(bulb);
+}
 
-  const carriageOffset = AVENUE_MEDIAN_W / 2 + AVENUE_CARRIAGE_W / 2;
-  [carriageOffset, -carriageOffset].forEach((offset) => {
-    const carriage = buildStraightRoad(length, AVENUE_CARRIAGE_W);
-    carriage.rotation.y = -Math.PI / 2; // run along Z instead of X
-    carriage.position.set(x + offset, 0, centerZ);
-    ROAD_GROUP.add(carriage);
+// Fills a rotated rectangle (half-extents halfU x halfV around cx,cz,
+// rotated rotationDeg) with an irregular local-street grid: parallel lines
+// along two perpendicular local axes, randomly spaced, a fraction of them
+// cut short into dead ends (with a cul-de-sac bulb) instead of spanning
+// edge to edge — this is what breaks up the "stamped-out grid" look.
+function buildDistrictGrid(cx, cz, halfU, halfV, rotationDeg, opts) {
+  const r = rotationDeg * Math.PI / 180;
+  const ux = Math.cos(r), uz = Math.sin(r);
+  const vx = -Math.sin(r), vz = Math.cos(r);
+  const toWorld = (u, v) => [cx + ux * u + vx * v, cz + uz * u + vz * v];
+  const spacingMin = (opts && opts.spacingMin) || 26;
+  const spacingMax = (opts && opts.spacingMax) || 42;
+  const deadEndChance = (opts && opts.deadEndChance) ?? 0.3;
+
+  for (let v = -halfV + rand(10, spacingMax); v < halfV - 8; v += rand(spacingMin, spacingMax)) {
+    let u0 = -halfU, u1 = halfU;
+    const endsAtEdge0 = cityRng() >= deadEndChance, endsAtEdge1 = cityRng() >= deadEndChance;
+    if (!endsAtEdge0) u0 = rand(-halfU * 0.2, halfU * 0.5);
+    if (!endsAtEdge1) u1 = rand(Math.max(u0 + halfU * 0.3, u0 + 20), halfU);
+    const [x0, z0] = toWorld(u0, v), [x1, z1] = toWorld(u1, v);
+    placeLocalStreet(x0, z0, x1, z1, LOCAL_STREET_W);
+    if (!endsAtEdge0) placeCulDeSacBulb(x0, z0, LOCAL_STREET_W * 0.85);
+    if (!endsAtEdge1) placeCulDeSacBulb(x1, z1, LOCAL_STREET_W * 0.85);
+  }
+  for (let u = -halfU + rand(10, spacingMax); u < halfU - 8; u += rand(spacingMin, spacingMax)) {
+    let v0 = -halfV, v1 = halfV;
+    const endsAtEdge0 = cityRng() >= deadEndChance, endsAtEdge1 = cityRng() >= deadEndChance;
+    if (!endsAtEdge0) v0 = rand(-halfV * 0.2, halfV * 0.5);
+    if (!endsAtEdge1) v1 = rand(Math.max(v0 + halfV * 0.3, v0 + 20), halfV);
+    const [x0, z0] = toWorld(u, v0), [x1, z1] = toWorld(u, v1);
+    placeLocalStreet(x0, z0, x1, z1, LOCAL_STREET_W);
+    if (!endsAtEdge0) placeCulDeSacBulb(x0, z0, LOCAL_STREET_W * 0.85);
+    if (!endsAtEdge1) placeCulDeSacBulb(x1, z1, LOCAL_STREET_W * 0.85);
+  }
+}
+
+// ---- Major network: roundabout hubs + angled arterials ----
+// Several roundabout junctions, joined by arterials that meet them (and
+// each other) at whatever angle the straight line between them makes —
+// not forced to a compass grid — with independent neighborhood grids
+// filling the gaps between. This is the organic-growth layout, as opposed
+// to the single stamped-out rectangular grid this replaces.
+const HUB = {
+  gateway:   { x: 430, z: -480, r: 34 }, // NE gateway roundabout
+  east:      { x: 650, z: -60,  r: 24 },
+  central:   { x: 60,  z: 20,   r: 44 }, // main hub — most arterials meet here
+  west:      { x: -560, z: -40, r: 22 },
+  southwest: { x: -260, z: 380, r: 28 },
+};
+
+// A major arterial is a true dual carriageway (two one-way strips either
+// side of a median), same as the named avenues — this is what makes the
+// primary routes through the city read as doubled lines, same as the
+// reference layout, instead of one undifferentiated width for everything.
+function placeDualCarriageway(x1, z1, x2, z2, laneWidth) {
+  const dx = x2 - x1, dz = z2 - z1;
+  const dist = Math.hypot(dx, dz);
+  const ux = dx / dist, uz = dz / dist;
+  const px = -uz, pz = ux; // unit perpendicular
+  const offset = AVENUE_MEDIAN_W / 2 + laneWidth / 2;
+  [offset, -offset].forEach((o) => {
+    placeStraightRoad(x1 + px * o, z1 + pz * o, x2 + px * o, z2 + pz * o, laneWidth);
   });
+}
+
+function connectHubs(a, b, width, dual) {
+  const dx = b.x - a.x, dz = b.z - a.z;
+  const dist = Math.hypot(dx, dz);
+  const ux = dx / dist, uz = dz / dist;
+  // Trim each end back from the roundabout center to its rim (+ a small
+  // gap) so the carriageway meets the ring tangent to it, same as before.
+  const x0 = a.x + ux * (a.r + 6), z0 = a.z + uz * (a.r + 6);
+  const x1 = b.x - ux * (b.r + 6), z1 = b.z - uz * (b.r + 6);
+  if (dual) placeDualCarriageway(x0, z0, x1, z1, width);
+  else placeStraightRoad(x0, z0, x1, z1, width);
+}
+
+Object.values(HUB).forEach((h) => {
+  const ring = buildRoundabout(h.r, CROSS_STREET_W + 2);
+  ring.position.set(h.x, 0, h.z);
+  ROAD_GROUP.add(ring);
 });
 
-// Cross streets span the full width of the avenue corridor, connecting all
-// three avenues at each Z (this is how the outer avenues actually link
-// back to the roundabout/ceremonial end, rather than running into it).
-const corridorMargin = AVENUE_MEDIAN_W / 2 + AVENUE_CARRIAGE_W + 15;
-CROSS_STREET_ZS.forEach((z) => {
-  placeStraightRoad(avenueXs[0] - corridorMargin, z, avenueXs[avenueXs.length - 1] + corridorMargin, z, CROSS_STREET_W);
-});
+connectHubs(HUB.gateway, HUB.central, AVENUE_CARRIAGE_W, true);
+connectHubs(HUB.gateway, HUB.east, CROSS_STREET_W, false);
+connectHubs(HUB.central, HUB.east, CROSS_STREET_W, false);
+connectHubs(HUB.central, HUB.west, AVENUE_CARRIAGE_W, true);
+connectHubs(HUB.central, HUB.southwest, CROSS_STREET_W, false);
+connectHubs(HUB.west, HUB.southwest, CROSS_STREET_W, false);
 
-// Roundabout at the ceremonial end, centered on the middle avenue.
-const roundabout = buildRoundabout(ROUNDABOUT_OUTER_R, ROUNDABOUT_RING_W);
-roundabout.position.set(avenueXs[MIDDLE_AVENUE_I], 0, ROUNDABOUT_Z);
-ROAD_GROUP.add(roundabout);
+// One long arterial cutting diagonally across the whole network, entering
+// off the north edge and exiting past the southwest hub — the kind of
+// through-road a grown city has regardless of the local grid underneath it.
+placeDualCarriageway(260, -700, -420, 620, AVENUE_CARRIAGE_W);
 
-window.abjAvenueLayout = { avenueXs, AVENUE_NAMES, ROUNDABOUT_Z, CROSS_STREET_ZS };
+// Neighborhood grids between the hubs, each at its own rotation so blocks
+// never line up across a hub-to-hub gap — named loosely after their
+// position, same as a resident would describe them, not as formal zones.
+buildDistrictGrid(230, -260, 170, 150, -18, { spacingMin: 24, spacingMax: 40 });   // between gateway & central
+buildDistrictGrid(380, 130, 160, 150, 24, { spacingMin: 26, spacingMax: 42 });     // between central & east
+buildDistrictGrid(-220, -170, 190, 170, 14, { spacingMin: 24, spacingMax: 38 });   // between central & west
+buildDistrictGrid(-140, 230, 170, 150, -26, { spacingMin: 22, spacingMax: 36 });   // between west & southwest
+buildDistrictGrid(150, 320, 170, 150, 8, { spacingMin: 24, spacingMax: 40 });      // south of central
+buildDistrictGrid(640, -320, 110, 130, 32, { spacingMin: 20, spacingMax: 34 });    // far east pocket
+
+window.abjHubs = HUB;
 
 // ---- Landmarks (empty for now — nothing built on the plain yet) ----
 const landmarksGroup = new THREE.Group();
