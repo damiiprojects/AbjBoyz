@@ -179,17 +179,34 @@ scene.add(CITY_GROUP);
 // (0, 0), matching the ground plane and the player's spawn point.
 const CITY_RECENTER = { x: -44.15, z: -56.75 };
 
+// Everything OSM2World generates besides the road surface itself (houses,
+// farmland, trees, grass, water, terrain...) is stripped out below — we
+// only want the paved road network sitting on our own flat green floor.
+function isRoadMaterial(mat) {
+  if (!mat || !mat.name) return false;
+  const n = mat.name.toUpperCase();
+  return n.includes('ASPHALT') || n.includes('ROAD_MARKING') || n.includes('ROAD MARKING');
+}
+
 new GLTFLoader().load(
   'data/abuja.glb',
   (gltf) => {
     const model = gltf.scene;
     model.position.set(CITY_RECENTER.x, 0, CITY_RECENTER.z);
+
+    const toRemove = [];
     model.traverse((obj) => {
-      if (obj.isMesh) {
+      if (!obj.isMesh) return;
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      if (mats.some(isRoadMaterial)) {
         obj.castShadow = true;
         obj.receiveShadow = true;
+      } else {
+        toRemove.push(obj);
       }
     });
+    toRemove.forEach((obj) => obj.parent && obj.parent.remove(obj));
+
     CITY_GROUP.add(model);
     requestRender();
   },
