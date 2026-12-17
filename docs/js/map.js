@@ -242,6 +242,35 @@ testCylinder.castShadow = true;
 testCylinder.receiveShadow = true;
 landmarksGroup.add(testCylinder);
 
+// A triangular prism, a cone, and a torus, continuing the row.
+const testPrism = new THREE.Mesh(
+  new THREE.CylinderGeometry(9, 9, 20, 3),
+  new THREE.MeshStandardMaterial({ color: 0xbb6bd9, roughness: 0.6 })
+);
+testPrism.position.set(120, 10, 20);
+testPrism.castShadow = true;
+testPrism.receiveShadow = true;
+landmarksGroup.add(testPrism);
+
+const testCone = new THREE.Mesh(
+  new THREE.ConeGeometry(9, 20, 24),
+  new THREE.MeshStandardMaterial({ color: 0xeb5757, roughness: 0.6 })
+);
+testCone.position.set(145, 10, 20);
+testCone.castShadow = true;
+testCone.receiveShadow = true;
+landmarksGroup.add(testCone);
+
+const testTorus = new THREE.Mesh(
+  new THREE.TorusGeometry(8, 3, 16, 32),
+  new THREE.MeshStandardMaterial({ color: 0x56ccf2, roughness: 0.5 })
+);
+testTorus.position.set(170, 10, 20);
+testTorus.rotation.x = Math.PI / 2;
+testTorus.castShadow = true;
+testTorus.receiveShadow = true;
+landmarksGroup.add(testTorus);
+
 // ---- Roads layer: real 3D geometry extruded from the actual road network ----
 // traced out of the baked map texture itself (color-masked for the orange/
 // yellow/pink arterial-road fills, cleaned up, vectorized into polygons in
