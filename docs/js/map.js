@@ -162,10 +162,55 @@ function updateRemoteLabels() {
 const landmarksGroup = new THREE.Group();
 scene.add(landmarksGroup);
 
+// A "curved cuboid" — a flat ring-sector (annulus segment) extruded to a
+// thickness, i.e. a box bent smoothly along an arc instead of chained
+// straight boxes meeting at angles. Built by hand (no ExtrudeGeometry) as a
+// loft between an inner and outer arc, so it's still just a bent box.
+function curvedCuboidGeometry(innerRadius, outerRadius, startAngle, endAngle, height, segments) {
+  const positions = [], normals = [], indices = [];
+  const halfH = height / 2;
+  const n = Math.max(1, segments);
+  const outerTop = [], outerBot = [], innerTop = [], innerBot = [];
+  for (let i = 0; i <= n; i++) {
+    const t = startAngle + (endAngle - startAngle) * (i / n);
+    const c = Math.cos(t), s = Math.sin(t);
+    outerTop.push([outerRadius * c, halfH, outerRadius * s]);
+    outerBot.push([outerRadius * c, -halfH, outerRadius * s]);
+    innerTop.push([innerRadius * c, halfH, innerRadius * s]);
+    innerBot.push([innerRadius * c, -halfH, innerRadius * s]);
+  }
+  function quad(p0, p1, p2, p3, nrm) {
+    const base = positions.length / 3;
+    [p0, p1, p2, p3].forEach((p) => { positions.push(p[0], p[1], p[2]); normals.push(nrm[0], nrm[1], nrm[2]); });
+    indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  }
+  for (let i = 0; i < n; i++) {
+    quad(innerTop[i], outerTop[i], outerTop[i + 1], innerTop[i + 1], [0, 1, 0]);
+    quad(innerBot[i + 1], outerBot[i + 1], outerBot[i], innerBot[i], [0, -1, 0]);
+    const midT = startAngle + (endAngle - startAngle) * ((i + 0.5) / n);
+    const outN = [Math.cos(midT), 0, Math.sin(midT)];
+    quad(outerBot[i], outerTop[i], outerTop[i + 1], outerBot[i + 1], outN);
+    const inN = [-Math.cos(midT), 0, -Math.sin(midT)];
+    quad(innerBot[i + 1], innerTop[i + 1], innerTop[i], innerBot[i], inN);
+  }
+  if (Math.abs(endAngle - startAngle) < Math.PI * 2 - 1e-4) {
+    const n0 = [Math.sin(startAngle), 0, -Math.cos(startAngle)];
+    quad(innerBot[0], innerTop[0], outerTop[0], outerBot[0], n0);
+    const n1 = [-Math.sin(endAngle), 0, Math.cos(endAngle)];
+    quad(outerBot[n], outerTop[n], innerTop[n], innerBot[n], n1);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setIndex(indices);
+  return geo;
+}
+
 // ---- Building-block kit -----------------------------------------------
-// Every future model is assembled ONLY from these 7 primitives — no
-// freeform/custom ExtrudeGeometry shapes. Each factory returns a THREE.Mesh
-// already shadow-configured; position/rotate/scale it after creation.
+// Every future model is assembled ONLY from these 7 primitives, plus the
+// curved cuboid above for bent road pieces — no other freeform/custom
+// shapes. Each factory returns a THREE.Mesh already shadow-configured;
+// position/rotate/scale it after creation.
 const BLOCKS = {
   cube(size, color, opts) {
     return BLOCKS._mesh(new THREE.BoxGeometry(size, size, size), color, opts);
@@ -189,6 +234,10 @@ const BLOCKS = {
   torus(radius, tubeRadius, color, opts) {
     return BLOCKS._mesh(new THREE.TorusGeometry(radius, tubeRadius, 16, 32), color, opts);
   },
+  curvedCuboid(innerRadius, outerRadius, startAngle, endAngle, height, color, opts) {
+    const segments = (opts && opts.segments) || 32;
+    return BLOCKS._mesh(curvedCuboidGeometry(innerRadius, outerRadius, startAngle, endAngle, height, segments), color, opts);
+  },
   _mesh(geo, color, opts) {
     const mat = new THREE.MeshStandardMaterial({ color, roughness: (opts && opts.roughness) ?? 0.6, metalness: (opts && opts.metalness) ?? 0 });
     const mesh = new THREE.Mesh(geo, mat);
@@ -198,25 +247,20 @@ const BLOCKS = {
   },
 };
 
-// ---- District: "Pinnacle Hills" ---------------------------------------
-// One reimagined district only (per Dami's call) — not a 1:1 Abuja trace.
+// ---- Districts: "Pinnacle Hills" + a second town down the highway ------
+// Reimagined districts only (per Dami's call) — not a 1:1 Abuja trace.
 // Loosely in the spirit of Maitama's grand roundabout-and-boulevard layout,
 // but built as if money ran the country: an oversized central roundabout,
-// six dual-carriageway boulevards with planted medians radiating out of it,
-// a smooth ring road connecting every spoke (so nothing dead-ends into the
-// roundabout itself), and six residential cul-de-sacs branching off the
-// ring, each capped with a proper turnaround circle. Every curve is a
-// densely sampled arc (12° steps or finer) so turns stay gentle — no sharp
-// kinks, no stray disconnected fragments. Built entirely from BLOCKS
-// primitives (cuboid slabs/lines, cylinder discs/posts) — no custom
-// ExtrudeGeometry.
+// dual-carriageway boulevards with planted medians radiating out of it, a
+// smooth ring road tying every spoke together, and residential cul-de-sacs
+// branching off the ring, each capped with a proper turnaround circle.
+// Scaled up so the roads clearly dwarf the player marker, and every curve —
+// roundabout, ring, turnarounds — is one continuous curved-cuboid piece
+// (a box bent along an arc), not chained straight boxes meeting at angles.
+// Built entirely from BLOCKS primitives — no other freeform geometry.
 const districtGroup = new THREE.Group();
-districtGroup.name = 'pinnacle-hills-district';
+districtGroup.name = 'districts';
 scene.add(districtGroup);
-
-// Centered away from the player's spawn point so the spawn marker doesn't
-// sit inside the central island; pan/drag south-west to find it.
-const DISTRICT_CX = 0, DISTRICT_CZ = -220;
 
 const ASPHALT = 0x34373c;
 const LINE_WHITE = 0xf0f0ec;
@@ -225,19 +269,13 @@ const GOLD = 0xd4af52;
 const POLE_POST = 0x8a8d90;
 const POLE_HEAD = 0x2b2b2b;
 
-const ROAD_SURFACE_Y = 0.15, ROAD_HEIGHT = 0.3;
-const LINE_HEIGHT = 0.06, LINE_WIDTH = 0.35;
-const LINE_Y = ROAD_SURFACE_Y + ROAD_HEIGHT / 2 + LINE_HEIGHT / 2;
-const MEDIAN_Y = ROAD_SURFACE_Y + 0.03, MEDIAN_HEIGHT = 0.36;
+const CARRIAGE_W = 28, MEDIAN_W = 12;
+const CULDESAC_LEN = 240, CULDESAC_TURN_R = 40;
 
-function sampleArc(cx, cz, radius, startAngle, endAngle, count) {
-  const pts = [];
-  for (let i = 0; i <= count; i++) {
-    const t = startAngle + (endAngle - startAngle) * (i / count);
-    pts.push([cx + Math.cos(t) * radius, cz + Math.sin(t) * radius]);
-  }
-  return pts;
-}
+const ROAD_SURFACE_Y = 0.3, ROAD_HEIGHT = 0.6;
+const LINE_HEIGHT = 0.12, LINE_WIDTH = 1.4;
+const LINE_Y = ROAD_SURFACE_Y + ROAD_HEIGHT / 2 + LINE_HEIGHT / 2;
+const MEDIAN_Y = ROAD_SURFACE_Y + 0.1, MEDIAN_HEIGHT = 0.8;
 
 function offsetPolyline(points, dist) {
   return points.map((p, i) => {
@@ -260,35 +298,73 @@ function flatSlabGeometry(ax, az, bx, bz, width, thickness, yCenter) {
   return geo;
 }
 
-function addSlabChain(points, width, thickness, yCenter, color) {
+function addSlabChain(points, width, thickness, yCenter, color, opts) {
+  const { cast = true } = opts || {};
   for (let i = 0; i < points.length - 1; i++) {
     const [ax, az] = points[i], [bx, bz] = points[i + 1];
     if (Math.hypot(bx - ax, bz - az) < 0.01) continue;
-    districtGroup.add(BLOCKS._mesh(flatSlabGeometry(ax, az, bx, bz, width, thickness, yCenter), color));
+    const mesh = BLOCKS._mesh(flatSlabGeometry(ax, az, bx, bz, width, thickness, yCenter), color);
+    // Flat road surfaces at this scale: avoid self-shadow acne. Thin paint
+    // markings don't need to cast a shadow at all (they'd just fleck the
+    // asphalt next to them with tiny slivers of shadow).
+    mesh.receiveShadow = false;
+    mesh.castShadow = cast;
+    districtGroup.add(mesh);
   }
 }
 
-function addRoad(points, width, opts) {
+// Straight road (used for spokes and cul-de-sac stubs — genuinely straight,
+// so a chained box is already perfectly smooth; no curve needed).
+function addStraightRoad(points, width, opts) {
   const { withCenterLine = true, withBorders = true } = opts || {};
   addSlabChain(points, width, ROAD_HEIGHT, ROAD_SURFACE_Y, ASPHALT);
-  if (withCenterLine) addSlabChain(points, LINE_WIDTH, LINE_HEIGHT, LINE_Y, LINE_WHITE);
+  if (withCenterLine) addSlabChain(points, LINE_WIDTH, LINE_HEIGHT, LINE_Y, LINE_WHITE, { cast: false });
   if (withBorders) {
-    const inset = width / 2 - LINE_WIDTH / 2 - 0.15;
-    addSlabChain(offsetPolyline(points, inset), LINE_WIDTH, LINE_HEIGHT, LINE_Y, LINE_WHITE);
-    addSlabChain(offsetPolyline(points, -inset), LINE_WIDTH, LINE_HEIGHT, LINE_Y, LINE_WHITE);
+    const inset = width / 2 - LINE_WIDTH / 2 - 0.6;
+    addSlabChain(offsetPolyline(points, inset), LINE_WIDTH, LINE_HEIGHT, LINE_Y, LINE_WHITE, { cast: false });
+    addSlabChain(offsetPolyline(points, -inset), LINE_WIDTH, LINE_HEIGHT, LINE_Y, LINE_WHITE, { cast: false });
+  }
+}
+
+// Curved road — a roundabout, ring road, or turnaround circle — built as one
+// continuous curved-cuboid annulus-sector per layer (slab/centerline/
+// borders), so the whole arc is seamless rather than a chain of flat facets.
+function addCurvedRoad(cx, cz, radius, width, opts) {
+  const { withCenterLine = true, withBorders = true, startAngle = 0, endAngle = Math.PI * 2, segments = 96 } = opts || {};
+  const halfW = width / 2;
+  // Roundabouts/ring roads physically overlap the straight boulevards that
+  // run into them (same as a real junction). Lifting the curved slab a
+  // hair above the straight ones resolves that overlap instead of leaving
+  // two coplanar surfaces to z-fight over every pixel.
+  const Y_EPS = 0.05;
+  const place = (mesh, y, cast) => {
+    mesh.position.set(cx, y, cz);
+    mesh.receiveShadow = false;
+    mesh.castShadow = cast;
+    districtGroup.add(mesh);
+  };
+  place(BLOCKS.curvedCuboid(radius - halfW, radius + halfW, startAngle, endAngle, ROAD_HEIGHT, ASPHALT, { segments }), ROAD_SURFACE_Y + Y_EPS, true);
+  if (withCenterLine) {
+    place(BLOCKS.curvedCuboid(radius - LINE_WIDTH / 2, radius + LINE_WIDTH / 2, startAngle, endAngle, LINE_HEIGHT, LINE_WHITE, { segments }), LINE_Y + Y_EPS, false);
+  }
+  if (withBorders) {
+    const inset = halfW - LINE_WIDTH / 2 - 1.0;
+    [radius - inset, radius + inset].forEach((r) => {
+      place(BLOCKS.curvedCuboid(r - LINE_WIDTH / 2, r + LINE_WIDTH / 2, startAngle, endAngle, LINE_HEIGHT, LINE_WHITE, { segments }), LINE_Y + Y_EPS, false);
+    });
   }
 }
 
 function addPole(x, z) {
-  const post = BLOCKS.cylinder(0.18, 0.22, 9, POLE_POST);
-  post.position.set(x, 4.5, z);
+  const post = BLOCKS.cylinder(0.5, 0.6, 20, POLE_POST);
+  post.position.set(x, 10, z);
   districtGroup.add(post);
-  const head = BLOCKS.cuboid(0.6, 0.4, 1.6, POLE_HEAD);
-  head.position.set(x, 8.6, z);
+  const head = BLOCKS.cuboid(2.2, 1.4, 5.5, POLE_HEAD);
+  head.position.set(x, 21, z);
   districtGroup.add(head);
 }
 
-function placePolesAlong(points, spacing) {
+function placePolesAlong(points, spacing, offsetDist) {
   let dist = 0, side = 1;
   for (let i = 1; i < points.length; i++) {
     const [ax, az] = points[i - 1], [bx, bz] = points[i];
@@ -298,66 +374,87 @@ function placePolesAlong(points, spacing) {
       side *= -1;
       const angle = Math.atan2(bz - az, bx - ax);
       const nx = -Math.sin(angle), nz = Math.cos(angle);
-      addPole(bx + nx * 7 * side, bz + nz * 7 * side);
+      addPole(bx + nx * offsetDist * side, bz + nz * offsetDist * side);
     }
   }
 }
 
-function buildDistrict(cx, cz) {
-  const ROUNDABOUT_R = 22;
-  const RING_R = 150;
-  const SPOKES = 6;
-  const CARRIAGE_W = 7, MEDIAN_W = 3;
-  const CULDESAC_LEN = 60, CULDESAC_TURN_R = 10;
+// Builds one dual-carriageway boulevard (with planted median + lamp posts)
+// between two points — shared by spokes and the inter-district highway.
+function buildBoulevard(centerPts) {
+  const halfGap = MEDIAN_W / 2 + CARRIAGE_W / 2;
+  addStraightRoad(offsetPolyline(centerPts, -halfGap), CARRIAGE_W, { withCenterLine: true, withBorders: true });
+  addStraightRoad(offsetPolyline(centerPts, halfGap), CARRIAGE_W, { withCenterLine: true, withBorders: true });
+  addSlabChain(centerPts, MEDIAN_W, MEDIAN_HEIGHT, MEDIAN_Y, GRASS);
+  placePolesAlong(centerPts, 160, 20);
+}
 
-  // Central roundabout (a smooth closed loop, 12° steps — no sharp kinks).
-  const roundaboutPts = sampleArc(cx, cz, ROUNDABOUT_R, 0, Math.PI * 2, 30).map(([x, z]) => [x, z]);
-  addRoad(roundaboutPts, 14, { withCenterLine: false, withBorders: true });
+function buildDistrict(cx, cz, opts) {
+  const { spokes = 6, roundaboutR = 90, ringR = 600, withCulDeSacs = true, highwaySpokeIndex = -1 } = opts || {};
 
-  // Grassy island + a gold landmark pole at the heart of the roundabout.
-  const island = BLOCKS.cylinder(8, 8, 0.4, GRASS);
-  island.position.set(cx, 0.2, cz);
+  // Central roundabout — one seamless curved loop, plus a grassy island and
+  // a gold landmark pole at its heart.
+  addCurvedRoad(cx, cz, roundaboutR, 14 * 2, { withCenterLine: false, withBorders: true, segments: 64 });
+  const islandR = roundaboutR * 0.6;
+  const island = BLOCKS.cylinder(islandR, islandR, 0.8, GRASS);
+  island.position.set(cx, 0.4, cz);
   districtGroup.add(island);
-  const islandPole = BLOCKS.cylinder(0.4, 0.4, 14, GOLD, { metalness: 0.4, roughness: 0.3 });
-  islandPole.position.set(cx, 7, cz);
+  const islandPole = BLOCKS.cylinder(1.6, 1.6, 26, GOLD, { metalness: 0.4, roughness: 0.3 });
+  islandPole.position.set(cx, 13, cz);
   districtGroup.add(islandPole);
 
-  // Six boulevard spokes — dual carriageway with a planted median — fanning
-  // out from the roundabout to the ring road.
-  for (let i = 0; i < SPOKES; i++) {
-    const angle = (i / SPOKES) * Math.PI * 2;
+  // Boulevard spokes fanning out from the roundabout to the ring road. One
+  // spoke (highwaySpokeIndex) can instead be told to stop short, because its
+  // boulevard continues on past the ring as the inter-district highway.
+  for (let i = 0; i < spokes; i++) {
+    const angle = (i / spokes) * Math.PI * 2;
     const dx = Math.cos(angle), dz = Math.sin(angle);
     const centerPts = [
-      [cx + dx * ROUNDABOUT_R, cz + dz * ROUNDABOUT_R],
-      [cx + dx * RING_R, cz + dz * RING_R],
+      [cx + dx * roundaboutR, cz + dz * roundaboutR],
+      [cx + dx * ringR, cz + dz * ringR],
     ];
-    const halfGap = MEDIAN_W / 2 + CARRIAGE_W / 2;
-    addRoad(offsetPolyline(centerPts, -halfGap), CARRIAGE_W, { withCenterLine: true, withBorders: true });
-    addRoad(offsetPolyline(centerPts, halfGap), CARRIAGE_W, { withCenterLine: true, withBorders: true });
-    addSlabChain(centerPts, MEDIAN_W, MEDIAN_HEIGHT, MEDIAN_Y, GRASS);
-    placePolesAlong(centerPts, 45);
+    buildBoulevard(centerPts);
   }
 
   // Ring road — one continuous smooth loop tying every spoke together, so
   // nothing dead-ends at the roundabout.
-  const ringPts = sampleArc(cx, cz, RING_R, 0, Math.PI * 2, 30);
-  addRoad(ringPts, 10, { withCenterLine: true, withBorders: true });
-  placePolesAlong(ringPts, 40);
+  addCurvedRoad(cx, cz, ringR, 10 * 2, { withCenterLine: true, withBorders: true, segments: 128 });
 
-  // Six residential cul-de-sacs branching off the ring, between spokes —
-  // each ends in a real turnaround circle, not a stub.
-  for (let i = 0; i < SPOKES; i++) {
-    const angle = (i / SPOKES) * Math.PI * 2 + Math.PI / SPOKES;
-    const dx = Math.cos(angle), dz = Math.sin(angle);
-    const start = [cx + dx * RING_R, cz + dz * RING_R];
-    const end = [cx + dx * (RING_R + CULDESAC_LEN), cz + dz * (RING_R + CULDESAC_LEN)];
-    addRoad([start, end], 6, { withCenterLine: true, withBorders: true });
-    const turnPts = sampleArc(end[0], end[1], CULDESAC_TURN_R, 0, Math.PI * 2, 12);
-    addRoad(turnPts, 6, { withCenterLine: false, withBorders: true });
+  // Residential cul-de-sacs branching off the ring, between spokes — each
+  // ends in a real turnaround circle, not a stub.
+  if (withCulDeSacs) {
+    for (let i = 0; i < spokes; i++) {
+      const angle = (i / spokes) * Math.PI * 2 + Math.PI / spokes;
+      const dx = Math.cos(angle), dz = Math.sin(angle);
+      const start = [cx + dx * ringR, cz + dz * ringR];
+      const end = [cx + dx * (ringR + CULDESAC_LEN), cz + dz * (ringR + CULDESAC_LEN)];
+      addStraightRoad([start, end], 6 * 2, { withCenterLine: true, withBorders: true });
+      addCurvedRoad(end[0], end[1], CULDESAC_TURN_R, 6 * 2, { withCenterLine: false, withBorders: true, segments: 32 });
+    }
   }
+
+  return { cx, cz, roundaboutR, ringR, spokes };
 }
 
-buildDistrict(DISTRICT_CX, DISTRICT_CZ);
+// Pinnacle Hills — the heart of the city. Centered off the player's spawn
+// point so the spawn marker doesn't land inside the central island.
+const CITY_CX = 0, CITY_CZ = -220;
+const city = buildDistrict(CITY_CX, CITY_CZ, { spokes: 6, roundaboutR: 90, ringR: 600 });
+
+// Pick one of the boulevards running out of the city (due east, spoke 0) and
+// follow it out to a second, smaller town down the highway.
+const HIGHWAY_ANGLE = 0; // spoke 0's direction
+const TOWN_CX = CITY_CX + Math.cos(HIGHWAY_ANGLE) * 2600;
+const TOWN_CZ = CITY_CZ + Math.sin(HIGHWAY_ANGLE) * 2600;
+const town = buildDistrict(TOWN_CX, TOWN_CZ, { spokes: 4, roundaboutR: 70, ringR: 350 });
+
+// The connecting highway — same dual-carriageway boulevard style — runs
+// straight from the city's roundabout edge, through (and past) its ring, all
+// the way to the town's roundabout edge.
+buildBoulevard([
+  [city.cx + Math.cos(HIGHWAY_ANGLE) * city.roundaboutR, city.cz + Math.sin(HIGHWAY_ANGLE) * city.roundaboutR],
+  [town.cx - Math.cos(HIGHWAY_ANGLE) * town.roundaboutR, town.cz - Math.sin(HIGHWAY_ANGLE) * town.roundaboutR],
+]);
 
 // ---- Render loop (on-demand) ----
 let renderQueued = false;
