@@ -65,19 +65,19 @@ const sun = new THREE.DirectionalLight(0xfff4e0, 1.1);
 sun.position.set(-300, 420, 220);
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
-sun.shadow.camera.left = -1400;
-sun.shadow.camera.right = 1400;
-sun.shadow.camera.top = 1400;
-sun.shadow.camera.bottom = -1400;
+sun.shadow.camera.left = -2800;
+sun.shadow.camera.right = 2800;
+sun.shadow.camera.top = 2800;
+sun.shadow.camera.bottom = -2800;
 sun.shadow.camera.near = 10;
-sun.shadow.camera.far = 2000;
+sun.shadow.camera.far = 3200;
 sun.shadow.bias = -0.0005;
 scene.add(sun);
 scene.add(new THREE.HemisphereLight(0xbfe3ff, 0x6b8f3a, 0.35));
 
 // ---- Ground: a flat green plain. No texture, no baked map. ----
 const groundMesh = new THREE.Mesh(
-  new THREE.PlaneGeometry(4000, 4000),
+  new THREE.PlaneGeometry(7000, 7000),
   new THREE.MeshStandardMaterial({ color: 0x6fbf3d, roughness: 0.95 })
 );
 groundMesh.rotation.x = -Math.PI / 2;
@@ -177,7 +177,7 @@ scene.add(CITY_GROUP);
 // OSM2World emits its own local coordinate frame, not centered on our
 // world origin — recenter it so the model's own footprint sits around
 // (0, 0), matching the ground plane and the player's spawn point.
-const CITY_RECENTER = { x: -25.26, z: 6.73 };
+const CITY_RECENTER = { x: -44.15, z: -56.75 };
 
 new GLTFLoader().load(
   'data/abuja.glb',
