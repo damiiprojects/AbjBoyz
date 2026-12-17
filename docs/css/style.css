@@ -473,6 +473,18 @@ body::after {
 }
 #hud .hud-gold { color: var(--gold-bright); font-weight: 600; }
 
+/* Required credit for the OpenStreetMap-derived ground-plane texture (ODbL) */
+#map-attribution {
+  position: fixed;
+  bottom: 6px;
+  right: 8px;
+  z-index: 11;
+  display: none;
+  font-size: 10px;
+  color: rgba(243,234,211,0.45);
+  pointer-events: none;
+}
+
 /* ---------- Responsive ---------- */
 
 @media (max-width: 560px) {

@@ -31,29 +31,33 @@ function darken(hex, amount) {
 }
 
 // ---- Real Abuja map image, laid flat as a textured ground plane ----
-// Free static-map image service, no API key — returns one flat PNG, so
-// there's no JSON parsing / Overpass-style failure modes to worry about.
-// Central Abuja (Three Arms Zone / CBD area) — zoom 17 is a tight,
-// street-level crop (~750m across), matching the "zoomed in" reference.
+// Baked into the repo as a local asset (docs/assets/abuja-map.jpg) instead
+// of fetched from a third-party host at runtime — no external dependency,
+// nothing that can go down or rate-limit us.
+//
+// This file was built by screenshotting OpenStreetMap.org directly (9 tiles
+// in a 3x3 grid, each a precise lat/lng step apart so they tile with zero
+// overlap/gap) and stitching them into one image — same recipe works for
+// any other area/zoom, it's just a matter of re-running it.
+// Centered on the Three Arms Zone / CBD, zoom 17, 3x3 grid of 700px tiles.
 const MAP_CENTER_LAT = 9.0579;
 const MAP_CENTER_LNG = 7.4951;
 const MAP_ZOOM = 17;
-const MAP_IMAGE_SIZE = 640; // pixels, square — kept at 640 since that's
-// the verified-working size for this free static-map host; a larger
-// request risks silent rejection/clipping that can't be checked from here.
+const MAP_TILE_PX = 700;   // each captured tile, before stitching
+const MAP_GRID = 3;        // 3x3 tiles
+const MAP_IMAGE_SIZE = MAP_TILE_PX * MAP_GRID; // 2100px, the stitched image
 
-// Converts the static image's pixel size into real-world meters at this
+// Converts the capture's pixel size into real-world meters at this
 // zoom/latitude (standard Web Mercator meters-per-pixel formula), so the
 // image can be drawn at the correct scale in our meter coordinate system.
 const metersPerPixel = (156543.03392 * Math.cos((MAP_CENTER_LAT * Math.PI) / 180)) / Math.pow(2, MAP_ZOOM);
 const mapWorldSizeMeters = MAP_IMAGE_SIZE * metersPerPixel;
 
 const mapImage = new Image();
-mapImage.crossOrigin = 'anonymous';
 let mapImageLoaded = false;
 mapImage.onload = () => { mapImageLoaded = true; requestRender(); };
 mapImage.onerror = () => { console.error('Abuja map image failed to load — showing grid fallback'); };
-mapImage.src = `https://staticmap.openstreetmap.de/staticmap.php?center=${MAP_CENTER_LAT},${MAP_CENTER_LNG}&zoom=${MAP_ZOOM}&size=${MAP_IMAGE_SIZE}x${MAP_IMAGE_SIZE}&maptype=mapnik`;
+mapImage.src = 'assets/abuja-map.jpg';
 
 // Draws the map image as a flat, textured plane skewed into the isometric
 // view — this works because our iso projection is a pure affine transform,

@@ -289,6 +289,8 @@ function enterGame(player) {
   [logoScreen, genderScreen, rollScreen].forEach(s => s.classList.add('hidden'));
   hud.style.display = 'block';
   hud.innerHTML = `${player.godfather_label || player.godfather_path} &nbsp;|&nbsp; <span class="hud-gold">₦${Number(player.wallet_balance).toLocaleString()}</span>`;
+  const attribution = document.getElementById('map-attribution');
+  if (attribution) attribution.style.display = 'block';
 
   if (window.initPresence) window.initPresence(player);
 }
