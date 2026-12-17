@@ -578,7 +578,65 @@ function clusterEndpoints(segs, radius) {
   return clusters;
 }
 
-const { segments: NETWORK, roundabouts: ROUNDABOUTS } = growRoadNetwork();
+// Shortest distance from point (px,pz) to the segment (x1,z1)-(x2,z2) —
+// used below to tell whether two road pieces actually touch, including a
+// side street correctly meeting the *middle* of a main road, not just
+// endpoint-to-endpoint.
+function pointSegmentDistance(px, pz, x1, z1, x2, z2) {
+  const dx = x2 - x1, dz = z2 - z1;
+  const len2 = dx * dx + dz * dz;
+  if (len2 < 1e-9) return Math.hypot(px - x1, pz - z1);
+  let t = ((px - x1) * dx + (pz - z1) * dz) / len2;
+  t = Math.max(0, Math.min(1, t));
+  return Math.hypot(px - (x1 + t * dx), pz - (z1 + t * dz));
+}
+
+// Drops (a) any segment too short to leave visible asphalt once drawn —
+// it would have no road texture on screen at all — and (b) every segment
+// that isn't part of the one network everything else belongs to, treating
+// each roundabout as uniting every road trimmed back to its rim.
+function pruneToMainConnectedNetwork(rawSegments, roundabouts) {
+  const segs = rawSegments.filter((s) => Math.hypot(s.x2 - s.x1, s.z2 - s.z1) >= (s.cls === 'major' ? 8 : 5));
+  const n = segs.length;
+  const parent = Array.from({ length: n }, (_, i) => i);
+  function find(a) { while (parent[a] !== a) { parent[a] = parent[parent[a]]; a = parent[a]; } return a; }
+  function union(a, b) { const ra = find(a), rb = find(b); if (ra !== rb) parent[ra] = rb; }
+
+  const TOUCH_DIST = 2.5;
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      const a = segs[i], b = segs[j];
+      const d = Math.min(
+        pointSegmentDistance(a.x1, a.z1, b.x1, b.z1, b.x2, b.z2),
+        pointSegmentDistance(a.x2, a.z2, b.x1, b.z1, b.x2, b.z2),
+        pointSegmentDistance(b.x1, b.z1, a.x1, a.z1, a.x2, a.z2),
+        pointSegmentDistance(b.x2, b.z2, a.x1, a.z1, a.x2, a.z2),
+      );
+      if (d < TOUCH_DIST) union(i, j);
+    }
+  }
+  roundabouts.forEach((r) => {
+    let first = -1;
+    for (let i = 0; i < n; i++) {
+      const s = segs[i];
+      const touches = Math.hypot(s.x1 - r.cx, s.z1 - r.cz) < r.radius + 10 || Math.hypot(s.x2 - r.cx, s.z2 - r.cz) < r.radius + 10;
+      if (touches) { if (first === -1) first = i; else union(first, i); }
+    }
+  });
+
+  const sizeByRoot = new Map();
+  for (let i = 0; i < n; i++) { const r = find(i); sizeByRoot.set(r, (sizeByRoot.get(r) || 0) + 1); }
+  let bestRoot = -1, bestSize = -1;
+  for (const [root, size] of sizeByRoot) { if (size > bestSize) { bestSize = size; bestRoot = root; } }
+
+  const keptSegments = segs.filter((_, i) => find(i) === bestRoot);
+  const keptRoundabouts = roundabouts.filter((r) => keptSegments.some((s) =>
+    Math.hypot(s.x1 - r.cx, s.z1 - r.cz) < r.radius + 10 || Math.hypot(s.x2 - r.cx, s.z2 - r.cz) < r.radius + 10));
+  return { segments: keptSegments, roundabouts: keptRoundabouts };
+}
+
+const grown = growRoadNetwork();
+const { segments: NETWORK, roundabouts: ROUNDABOUTS } = pruneToMainConnectedNetwork(grown.segments, grown.roundabouts);
 const majorSegs = NETWORK.filter((s) => s.cls === 'major');
 const minorSegs = NETWORK.filter((s) => s.cls === 'minor');
 
@@ -589,7 +647,6 @@ ROUNDABOUTS.forEach(({ cx, cz, radius }) => {
 });
 
 majorSegs.forEach((s) => {
-  if (Math.hypot(s.x2 - s.x1, s.z2 - s.z1) < 8) return; // swallowed entirely by a roundabout trim
   placeDualCarriageway(s.x1, s.z1, s.x2, s.z2, AVENUE_CARRIAGE_W);
 });
 minorSegs.forEach((s) => {
