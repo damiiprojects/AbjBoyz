@@ -214,6 +214,34 @@ testCube.castShadow = true;
 testCube.receiveShadow = true;
 landmarksGroup.add(testCube);
 
+// A cuboid (rectangular box), a sphere, and a cylinder, lined up next to it.
+const testCuboid = new THREE.Mesh(
+  new THREE.BoxGeometry(10, 18, 24),
+  new THREE.MeshStandardMaterial({ color: 0x3fa7d6, roughness: 0.6 })
+);
+testCuboid.position.set(45, 9, 20);
+testCuboid.castShadow = true;
+testCuboid.receiveShadow = true;
+landmarksGroup.add(testCuboid);
+
+const testSphere = new THREE.Mesh(
+  new THREE.SphereGeometry(8, 24, 16),
+  new THREE.MeshStandardMaterial({ color: 0x6fcf6f, roughness: 0.5 })
+);
+testSphere.position.set(70, 8, 20);
+testSphere.castShadow = true;
+testSphere.receiveShadow = true;
+landmarksGroup.add(testSphere);
+
+const testCylinder = new THREE.Mesh(
+  new THREE.CylinderGeometry(7, 7, 20, 24),
+  new THREE.MeshStandardMaterial({ color: 0xf2c94c, roughness: 0.6 })
+);
+testCylinder.position.set(95, 10, 20);
+testCylinder.castShadow = true;
+testCylinder.receiveShadow = true;
+landmarksGroup.add(testCylinder);
+
 // ---- Roads layer: real 3D geometry extruded from the actual road network ----
 // traced out of the baked map texture itself (color-masked for the orange/
 // yellow/pink arterial-road fills, cleaned up, vectorized into polygons in
