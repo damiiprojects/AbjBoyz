@@ -169,6 +169,50 @@ function updateRemoteLabels() {
 const landmarksGroup = new THREE.Group();
 scene.add(landmarksGroup);
 
+// ---- Road building block, step 1: a single straight road ----
+// Same approach as the shapes: one simple test piece near spawn, built only
+// from cuboids, before we chain/curve/combine anything.
+const ROAD_GROUP = new THREE.Group();
+scene.add(ROAD_GROUP);
+
+function mesh(geo, color, opts) {
+  const mat = new THREE.MeshStandardMaterial({ color, roughness: (opts && opts.roughness) ?? 0.8 });
+  const m = new THREE.Mesh(geo, mat);
+  m.castShadow = (opts && opts.cast) ?? true;
+  m.receiveShadow = false;
+  return m;
+}
+
+function buildStraightRoad(length, width) {
+  const group = new THREE.Group();
+
+  // Asphalt slab.
+  const asphalt = mesh(new THREE.BoxGeometry(length, 0.6, width), 0x55585d);
+  asphalt.position.y = 0.3;
+  group.add(asphalt);
+
+  // Dashed white center line.
+  const dashLen = 3, dashGap = 3;
+  for (let x = -length / 2 + dashLen / 2; x < length / 2; x += dashLen + dashGap) {
+    const dash = mesh(new THREE.BoxGeometry(dashLen, 0.1, 0.3), 0xf0f0ec, { cast: false });
+    dash.position.set(x, 0.65, 0);
+    group.add(dash);
+  }
+
+  // Solid edge lines.
+  [width / 2 - 0.3, -(width / 2 - 0.3)].forEach((z) => {
+    const edge = mesh(new THREE.BoxGeometry(length, 0.1, 0.3), 0xf0f0ec, { cast: false });
+    edge.position.set(0, 0.65, z);
+    group.add(edge);
+  });
+
+  return group;
+}
+
+const testRoad = buildStraightRoad(120, 10);
+testRoad.position.set(0, 0, -60);
+ROAD_GROUP.add(testRoad);
+
 // ---- Render loop (on-demand) ----
 let renderQueued = false;
 function render() {
