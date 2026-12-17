@@ -175,8 +175,17 @@ scene.add(landmarksGroup);
 const ROAD_GROUP = new THREE.Group();
 scene.add(ROAD_GROUP);
 
+// One asphalt color for every road piece, straight or curved — always use
+// this, never a one-off shade per piece.
+const ROAD_ASPHALT = 0x55585d;
+const ROAD_LINE = 0xf0f0ec;
+
 function mesh(geo, color, opts) {
-  const mat = new THREE.MeshStandardMaterial({ color, roughness: (opts && opts.roughness) ?? 0.8 });
+  const mat = new THREE.MeshStandardMaterial({
+    color,
+    roughness: (opts && opts.roughness) ?? 0.8,
+    side: (opts && opts.doubleSide) ? THREE.DoubleSide : THREE.FrontSide,
+  });
   const m = new THREE.Mesh(geo, mat);
   m.castShadow = (opts && opts.cast) ?? true;
   m.receiveShadow = false;
@@ -187,21 +196,21 @@ function buildStraightRoad(length, width) {
   const group = new THREE.Group();
 
   // Asphalt slab.
-  const asphalt = mesh(new THREE.BoxGeometry(length, 0.6, width), 0x55585d);
+  const asphalt = mesh(new THREE.BoxGeometry(length, 0.6, width), ROAD_ASPHALT);
   asphalt.position.y = 0.3;
   group.add(asphalt);
 
   // Dashed white center line.
   const dashLen = 3, dashGap = 3;
   for (let x = -length / 2 + dashLen / 2; x < length / 2; x += dashLen + dashGap) {
-    const dash = mesh(new THREE.BoxGeometry(dashLen, 0.1, 0.3), 0xf0f0ec, { cast: false });
+    const dash = mesh(new THREE.BoxGeometry(dashLen, 0.1, 0.3), ROAD_LINE, { cast: false });
     dash.position.set(x, 0.65, 0);
     group.add(dash);
   }
 
   // Solid edge lines.
   [width / 2 - 0.3, -(width / 2 - 0.3)].forEach((z) => {
-    const edge = mesh(new THREE.BoxGeometry(length, 0.1, 0.3), 0xf0f0ec, { cast: false });
+    const edge = mesh(new THREE.BoxGeometry(length, 0.1, 0.3), ROAD_LINE, { cast: false });
     edge.position.set(0, 0.65, z);
     group.add(edge);
   });
@@ -261,7 +270,12 @@ function buildCurvedRoad(radius, width, direction) {
   const a1 = direction > 0 ? a0 - sweep : a0 + sweep;
   const lo = Math.min(a0, a1), hi = Math.max(a0, a1);
 
-  const asphalt = mesh(curvedSlabGeometry(radius - halfW, radius + halfW, lo, hi, 0.6, 32), 0x55585d);
+  // doubleSide: the bent annulus-sector geometry's winding isn't consistently
+  // front-facing to the camera across its whole sweep, so without this,
+  // backface culling drops random facets and the green ground shows through
+  // in patches (which is what was making the curves look darker/blotchy
+  // than the straight road, even though the color value was identical).
+  const asphalt = mesh(curvedSlabGeometry(radius - halfW, radius + halfW, lo, hi, 0.6, 32), ROAD_ASPHALT, { cast: false, doubleSide: true });
   asphalt.position.y = 0.3;
   group.add(asphalt);
 
@@ -270,14 +284,14 @@ function buildCurvedRoad(radius, width, direction) {
   const dashAngle = dashLen / radius, gapAngle = dashGap / radius;
   for (let a = lo; a < hi - 1e-6; a += dashAngle + gapAngle) {
     const a2 = Math.min(a + dashAngle, hi);
-    const dash = mesh(curvedSlabGeometry(radius - 0.15, radius + 0.15, a, a2, 0.1, 4), 0xf0f0ec, { cast: false });
+    const dash = mesh(curvedSlabGeometry(radius - 0.15, radius + 0.15, a, a2, 0.1, 4), ROAD_LINE, { cast: false, doubleSide: true });
     dash.position.y = 0.65;
     group.add(dash);
   }
 
   // Solid edge lines on both sides of the arc.
   [radius - halfW + 0.3, radius + halfW - 0.3].forEach((r) => {
-    const edge = mesh(curvedSlabGeometry(r - 0.15, r + 0.15, lo, hi, 0.1, 32), 0xf0f0ec, { cast: false });
+    const edge = mesh(curvedSlabGeometry(r - 0.15, r + 0.15, lo, hi, 0.1, 32), ROAD_LINE, { cast: false, doubleSide: true });
     edge.position.y = 0.65;
     group.add(edge);
   });
