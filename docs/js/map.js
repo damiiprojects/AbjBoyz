@@ -479,22 +479,39 @@ async function loadRealRoadNetwork() {
     }
   }
 
-  const roundabouts = [];
-  clusters.forEach((group) => {
+  const roundabouts = clusters.map((group) => {
     const { cx, cz } = clusterCenter(group);
     const radius = Math.min(48, 14 + 2 * group.length);
-    group.forEach((p) => {
-      const s = majorOnly[p.i];
-      const farX = p.end === 1 ? s.x2 : s.x1, farZ = p.end === 1 ? s.z2 : s.z1;
-      const dx = farX - cx, dz = farZ - cz;
-      const dist = Math.hypot(dx, dz) || 1;
-      const nx = cx + (dx / dist) * (radius - 4), nz = cz + (dz / dist) * (radius - 4);
-      if (p.end === 1) { s.x1 = nx; s.z1 = nz; } else { s.x2 = nx; s.z2 = nz; }
-    });
-    roundabouts.push({ cx, cz, radius });
+    return { cx, cz, radius };
   });
 
-  const { segments: NETWORK, roundabouts: ROUNDABOUTS } = pruneToMainConnectedNetwork(rawSegments, roundabouts);
+  // A real interchange is rarely just the handful of major-road endpoints
+  // that defined its circle — minor roads and short connector links thread
+  // through the same spot, and if left alone they'd plunge straight across
+  // the ring into the island. So snap every segment, major or minor, that
+  // dips inside a roundabout's circle back to its rim; a segment with both
+  // ends inside one is a stub the roundabout has entirely swallowed, so it
+  // gets dropped instead of drawn.
+  const snappedSegments = [];
+  rawSegments.forEach((raw) => {
+    let seg = raw, swallowed = false;
+    for (const r of roundabouts) {
+      const d1 = Math.hypot(seg.x1 - r.cx, seg.z1 - r.cz);
+      const d2 = Math.hypot(seg.x2 - r.cx, seg.z2 - r.cz);
+      const in1 = d1 < r.radius, in2 = d2 < r.radius;
+      if (in1 && in2) { swallowed = true; break; }
+      if (in1) {
+        const dx = seg.x1 - r.cx, dz = seg.z1 - r.cz, dist = Math.hypot(dx, dz) || 1;
+        seg = { ...seg, x1: r.cx + (dx / dist) * (r.radius - 4), z1: r.cz + (dz / dist) * (r.radius - 4) };
+      } else if (in2) {
+        const dx = seg.x2 - r.cx, dz = seg.z2 - r.cz, dist = Math.hypot(dx, dz) || 1;
+        seg = { ...seg, x2: r.cx + (dx / dist) * (r.radius - 4), z2: r.cz + (dz / dist) * (r.radius - 4) };
+      }
+    }
+    if (!swallowed) snappedSegments.push(seg);
+  });
+
+  const { segments: NETWORK, roundabouts: ROUNDABOUTS } = pruneToMainConnectedNetwork(snappedSegments, roundabouts);
 
   ROUNDABOUTS.forEach(({ cx, cz, radius }) => {
     const ring = buildRoundabout(radius, ROAD_WIDTH.minor + 2);
