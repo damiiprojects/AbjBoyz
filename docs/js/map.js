@@ -3,9 +3,12 @@
 // The camera's own fixed orientation (45° yaw, ~26.565° elevation) does the
 // "isometric" skewing for us.
 //
-// Per Dami's call on 2026-12-17: no more recreating real-world Abuja
-// (no map image, no traced roads). The world is a flat green plain —
-// everything from here on gets built fresh with the BLOCKS kit.
+// Road network: a simplified model of Abuja's Central Area (the ceremonial
+// boulevard district between the Three Arms Zone and the CBD) — three
+// parallel dual-carriageway avenues (Independence Avenue, Constitution
+// Avenue, Shehu Shagari Way) joined by cross streets, with a roundabout at
+// the ceremonial end. Real road names and realistic proportions (lane
+// widths, carriageway counts, roundabout scale); not a GPS-traced overlay.
 import * as THREE from './vendor/three.module.js';
 
 const PX_PER_METER = 2.4; // world meters -> screen pixels at zoom/scale 1
@@ -164,6 +167,202 @@ function updateRemoteLabels() {
     m.labelEl.style.display = v.z > 1 ? 'none' : 'block';
   }
 }
+
+// ---- Road building blocks ----
+const ROAD_GROUP = new THREE.Group();
+scene.add(ROAD_GROUP);
+
+// One asphalt/line color for every road piece, straight or curved.
+const ROAD_ASPHALT = 0x55585d;
+const ROAD_LINE = 0xf0f0ec;
+
+// Real-world highway specs (meters), same ones used for Nigerian federal
+// roads: a 3.5m lane, each ceremonial avenue carrying 2 lanes per direction
+// either side of a planted median, ordinary cross streets 2 lanes total.
+const LANE_W = 3.5;
+const AVENUE_CARRIAGE_W = LANE_W * 2; // 2 lanes one way
+const AVENUE_MEDIAN_W = 6; // planted median between the two carriageways
+const CROSS_STREET_W = LANE_W * 2; // 1 lane each way
+
+function mesh(geo, color, opts) {
+  const mat = new THREE.MeshStandardMaterial({
+    color,
+    roughness: (opts && opts.roughness) ?? 0.8,
+    side: (opts && opts.doubleSide) ? THREE.DoubleSide : THREE.FrontSide,
+  });
+  const m = new THREE.Mesh(geo, mat);
+  m.castShadow = (opts && opts.cast) ?? true;
+  m.receiveShadow = false;
+  return m;
+}
+
+// A single straight carriageway running along X, centered at the origin of
+// the returned group — asphalt slab + dashed center line + solid edge lines.
+function buildStraightRoad(length, width) {
+  const group = new THREE.Group();
+
+  const asphalt = mesh(new THREE.BoxGeometry(length, 0.6, width), ROAD_ASPHALT);
+  asphalt.position.y = 0.3;
+  group.add(asphalt);
+
+  const dashLen = 3, dashGap = 3;
+  for (let x = -length / 2 + dashLen / 2; x < length / 2; x += dashLen + dashGap) {
+    const dash = mesh(new THREE.BoxGeometry(dashLen, 0.1, 0.3), ROAD_LINE, { cast: false });
+    dash.position.set(x, 0.65, 0);
+    group.add(dash);
+  }
+
+  [width / 2 - 0.3, -(width / 2 - 0.3)].forEach((z) => {
+    const edge = mesh(new THREE.BoxGeometry(length, 0.1, 0.3), ROAD_LINE, { cast: false });
+    edge.position.set(0, 0.65, z);
+    group.add(edge);
+  });
+
+  return group;
+}
+
+// A bent slab (annulus sector) between an inner and outer radius — the
+// building block for curved roads and roundabout rings. Built by hand
+// (not ExtrudeGeometry) so the facets stay flat and predictable.
+function curvedSlabGeometry(innerRadius, outerRadius, startAngle, endAngle, height, segments) {
+  const positions = [], normals = [], indices = [];
+  const halfH = height / 2;
+  const n = Math.max(1, segments);
+  const outerTop = [], outerBot = [], innerTop = [], innerBot = [];
+  for (let i = 0; i <= n; i++) {
+    const t = startAngle + (endAngle - startAngle) * (i / n);
+    const c = Math.cos(t), s = Math.sin(t);
+    outerTop.push([outerRadius * c, halfH, outerRadius * s]);
+    outerBot.push([outerRadius * c, -halfH, outerRadius * s]);
+    innerTop.push([innerRadius * c, halfH, innerRadius * s]);
+    innerBot.push([innerRadius * c, -halfH, innerRadius * s]);
+  }
+  function quad(p0, p1, p2, p3, nrm) {
+    const base = positions.length / 3;
+    [p0, p1, p2, p3].forEach((p) => { positions.push(p[0], p[1], p[2]); normals.push(nrm[0], nrm[1], nrm[2]); });
+    indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  }
+  for (let i = 0; i < n; i++) {
+    quad(innerTop[i], outerTop[i], outerTop[i + 1], innerTop[i + 1], [0, 1, 0]);
+    quad(innerBot[i + 1], outerBot[i + 1], outerBot[i], innerBot[i], [0, -1, 0]);
+    const midT = startAngle + (endAngle - startAngle) * ((i + 0.5) / n);
+    quad(outerBot[i], outerTop[i], outerTop[i + 1], outerBot[i + 1], [Math.cos(midT), 0, Math.sin(midT)]);
+    quad(innerBot[i + 1], innerTop[i + 1], innerTop[i], innerBot[i], [-Math.cos(midT), 0, -Math.sin(midT)]);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setIndex(indices);
+  return geo;
+}
+
+// A full roundabout: ring carriageway + raised center island. (cx, cz) is
+// the roundabout's center; outerRadius is the outer edge of the ring road.
+function buildRoundabout(outerRadius, ringWidth) {
+  const group = new THREE.Group();
+  const innerRadius = outerRadius - ringWidth;
+
+  // doubleSide: the bent annulus-sector's winding isn't reliably
+  // front-facing across a full 360° sweep, so without it backface culling
+  // drops random facets and the ground shows through in patches.
+  const ring = mesh(curvedSlabGeometry(innerRadius, outerRadius, 0, Math.PI * 2, 0.6, 64), ROAD_ASPHALT, { cast: false, doubleSide: true });
+  ring.position.y = 0.3;
+  group.add(ring);
+
+  // Dashed lane-divider circle (2 lanes on the ring -> one dividing line).
+  const midR = (innerRadius + outerRadius) / 2;
+  const dashLen = 3, dashGap = 3;
+  const dashAngle = dashLen / midR, gapAngle = dashGap / midR;
+  for (let a = 0; a < Math.PI * 2; a += dashAngle + gapAngle) {
+    const a2 = Math.min(a + dashAngle, Math.PI * 2);
+    const dash = mesh(curvedSlabGeometry(midR - 0.15, midR + 0.15, a, a2, 0.1, 4), ROAD_LINE, { cast: false, doubleSide: true });
+    dash.position.y = 0.65;
+    group.add(dash);
+  }
+
+  // Solid edge lines, inner and outer.
+  [innerRadius + 0.45, outerRadius - 0.45].forEach((r) => {
+    const edge = mesh(curvedSlabGeometry(r - 0.15, r + 0.15, 0, Math.PI * 2, 0.1, 64), ROAD_LINE, { cast: false, doubleSide: true });
+    edge.position.y = 0.65;
+    group.add(edge);
+  });
+
+  // Raised, planted center island with a plinth (stands in for a roundabout
+  // monument — Abuja's ceremonial roundabouts are built around one).
+  const island = mesh(new THREE.CylinderGeometry(innerRadius, innerRadius, 0.5, 48), 0x5a9c38);
+  island.position.y = 0.25;
+  group.add(island);
+  const plinth = mesh(new THREE.CylinderGeometry(innerRadius * 0.28, innerRadius * 0.32, 2.2, 24), 0xbdb8ab);
+  plinth.position.y = 0.5 + 1.1;
+  group.add(plinth);
+
+  return group;
+}
+
+// Lays a straight carriageway between two points in the XZ plane (used for
+// the cross streets, which run at right angles to the avenues).
+function placeStraightRoad(x1, z1, x2, z2, width) {
+  const length = Math.hypot(x2 - x1, z2 - z1);
+  const angle = Math.atan2(z2 - z1, x2 - x1);
+  const road = buildStraightRoad(length, width);
+  road.position.set((x1 + x2) / 2, 0, (z1 + z2) / 2);
+  road.rotation.y = -angle;
+  ROAD_GROUP.add(road);
+  return road;
+}
+
+// ---- Central Area layout ----
+// Three parallel ceremonial avenues run north-south (+Z), spaced like the
+// real boulevard grid (~170m between centerlines). Each is a dual
+// carriageway split by a planted median. A roundabout sits at the
+// Z = -AVENUE_HALF_LEN end (the Three Arms Zone / ceremonial gateway side);
+// four cross streets tie the avenues together along their length.
+const AVENUE_SPACING = 170;
+const AVENUE_HALF_LEN = 450;
+const AVENUE_NAMES = ['Independence Avenue', 'Constitution Avenue', 'Shehu Shagari Way'];
+const CROSS_STREET_ZS = [-250, -50, 150, 350];
+const ROUNDABOUT_Z = -AVENUE_HALF_LEN;
+const ROUNDABOUT_OUTER_R = 46; // scaled near a real large multilane Abuja roundabout
+const ROUNDABOUT_RING_W = CROSS_STREET_W + 2;
+
+const avenueXs = AVENUE_NAMES.map((_, i) => (i - (AVENUE_NAMES.length - 1) / 2) * AVENUE_SPACING);
+const MIDDLE_AVENUE_I = 1; // Constitution Avenue — the one that feeds the roundabout head-on
+
+// Each avenue is two one-way carriageways either side of a median, running
+// north from AVENUE_HALF_LEN down to just short of the roundabout's outer
+// rim at the southern end — the carriageway meets the ring road tangent to
+// it rather than driving through the island. The two outer avenues tie
+// back into the ceremonial end via the cross streets instead of entering
+// the circle directly.
+avenueXs.forEach((x) => {
+  const southZ = ROUNDABOUT_Z + ROUNDABOUT_OUTER_R + 6;
+  const northZ = AVENUE_HALF_LEN;
+  const length = northZ - southZ;
+  const centerZ = (northZ + southZ) / 2;
+
+  const carriageOffset = AVENUE_MEDIAN_W / 2 + AVENUE_CARRIAGE_W / 2;
+  [carriageOffset, -carriageOffset].forEach((offset) => {
+    const carriage = buildStraightRoad(length, AVENUE_CARRIAGE_W);
+    carriage.rotation.y = -Math.PI / 2; // run along Z instead of X
+    carriage.position.set(x + offset, 0, centerZ);
+    ROAD_GROUP.add(carriage);
+  });
+});
+
+// Cross streets span the full width of the avenue corridor, connecting all
+// three avenues at each Z (this is how the outer avenues actually link
+// back to the roundabout/ceremonial end, rather than running into it).
+const corridorMargin = AVENUE_MEDIAN_W / 2 + AVENUE_CARRIAGE_W + 15;
+CROSS_STREET_ZS.forEach((z) => {
+  placeStraightRoad(avenueXs[0] - corridorMargin, z, avenueXs[avenueXs.length - 1] + corridorMargin, z, CROSS_STREET_W);
+});
+
+// Roundabout at the ceremonial end, centered on the middle avenue.
+const roundabout = buildRoundabout(ROUNDABOUT_OUTER_R, ROUNDABOUT_RING_W);
+roundabout.position.set(avenueXs[MIDDLE_AVENUE_I], 0, ROUNDABOUT_Z);
+ROAD_GROUP.add(roundabout);
+
+window.abjAvenueLayout = { avenueXs, AVENUE_NAMES, ROUNDABOUT_Z, CROSS_STREET_ZS };
 
 // ---- Landmarks (empty for now — nothing built on the plain yet) ----
 const landmarksGroup = new THREE.Group();

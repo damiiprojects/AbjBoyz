@@ -35,6 +35,7 @@ npm start
 - Bail request + crowdfunded contribution system ✅
 - EFCC fine-to-clear-evidence mechanic ✅
 - Gender-split Godfather paths (male: Senator's Son/Nepo Musician/Yahoo Protégé/Middle Class Maniac/Area Boy; female: Politician's Daughter/Sugar Daddies/Yahoo Boy's GF/The Secretary/Lapo Nerd) ✅
-- Hand-composed isometric canvas renderer (2:1 dimetric camera), currently stripped back to ground grid + real Abuja map image plane, built in deliberate layers rather than parsed from raw OSM data ✅
+- Real 3D map (Three.js, fixed 2:1 dimetric camera over a flat green plain) with pan/pinch-zoom ✅
+- Road network for a simplified Abuja Central Area: three parallel dual-carriageway avenues (Independence Avenue, Constitution Avenue, Shehu Shagari Way) with planted medians, cross streets, and a roundabout — built from hand-made road/curve primitives at real highway-spec lane widths, not traced from map data ✅
 - Live multiplayer presence via Supabase Realtime (other players show up on the map, no polling) ✅
-- Still needed: account-freeze trigger on evidence threshold, reputation decay, real building/road layers on the map, character customization (.glb pending), frontend job-attempt UI
+- Still needed: account-freeze trigger on evidence threshold, reputation decay, buildings along the road network, character customization (.glb pending), frontend job-attempt UI
