@@ -262,7 +262,7 @@ const districtGroup = new THREE.Group();
 districtGroup.name = 'districts';
 scene.add(districtGroup);
 
-const ASPHALT = 0x34373c;
+const ASPHALT = 0x55585d; // lighter than true asphalt — reads as a road, not a black void from above
 const LINE_WHITE = 0xf0f0ec;
 const GRASS = 0x3f8f3f;
 const GOLD = 0xd4af52;
@@ -279,7 +279,6 @@ const WORLD_SCALE = 3;
 const LANE_W = 3.5 * WORLD_SCALE;
 const CARRIAGE_W = LANE_W * 3; // 3 lanes per direction on the boulevards
 const MEDIAN_W = 4.5 * WORLD_SCALE; // planted median — real ones run 3-6m
-const CULDESAC_LEN = 240, CULDESAC_TURN_R = 40;
 
 const ROAD_SURFACE_Y = 0.3, ROAD_HEIGHT = 0.6;
 const LINE_HEIGHT = 0.1, LINE_WIDTH = 0.15 * WORLD_SCALE; // real lane paint ~15cm
@@ -299,6 +298,18 @@ function offsetPolyline(points, dist) {
     const nx = -dz / len, nz = dx / len;
     return [p[0] + nx * dist, p[1] + nz * dist];
   });
+}
+
+// Pulls both ends of a straight (2-point) line inward by `trim`, so a piece
+// built from it (like a curb) stops short of wherever the line meets
+// something else, instead of overlapping it.
+function shrinkLine(points, trim) {
+  const [ax, az] = points[0], [bx, bz] = points[points.length - 1];
+  const dx = bx - ax, dz = bz - az;
+  const len = Math.hypot(dx, dz);
+  if (len <= trim * 2) return points;
+  const ux = dx / len, uz = dz / len;
+  return [[ax + ux * trim, az + uz * trim], [bx - ux * trim, bz - uz * trim]];
 }
 
 function flatSlabGeometry(ax, az, bx, bz, width, thickness, yCenter) {
@@ -357,9 +368,13 @@ function addStraightRoad(points, width, opts) {
     addSlabChain(offsetPolyline(points, -inset), LINE_WIDTH, LINE_HEIGHT, LINE_Y, LINE_WHITE, { cast: false });
   }
   if (withCurbs) {
+    // Pull the curb back from both ends before it reaches a roundabout/ring
+    // junction — otherwise its flat-cut end poking past the curving curb
+    // there is exactly the stray notch/arrow artifact at every junction.
+    const trimmed = shrinkLine(points, CURB_W * 6);
     const curbInset = width / 2 + CURB_W / 2;
-    addSlabChain(offsetPolyline(points, curbInset), CURB_W, CURB_HEIGHT, CURB_Y, CURB_COLOR, { cast: false });
-    addSlabChain(offsetPolyline(points, -curbInset), CURB_W, CURB_HEIGHT, CURB_Y, CURB_COLOR, { cast: false });
+    addSlabChain(offsetPolyline(trimmed, curbInset), CURB_W, CURB_HEIGHT, CURB_Y, CURB_COLOR, { cast: false });
+    addSlabChain(offsetPolyline(trimmed, -curbInset), CURB_W, CURB_HEIGHT, CURB_Y, CURB_COLOR, { cast: false });
   }
 }
 
@@ -439,7 +454,7 @@ function buildBoulevard(centerPts) {
 }
 
 function buildDistrict(cx, cz, opts) {
-  const { spokes = 6, roundaboutR = 60, ringR = 600, withCulDeSacs = true, highwaySpokeIndex = -1 } = opts || {};
+  const { spokes = 6, roundaboutR = 60, ringR = 600 } = opts || {};
 
   // Central roundabout — one seamless curved loop, plus a grassy island and
   // a gold landmark pole at its heart. Inscribed diameter ~150m: grand, but
@@ -454,9 +469,7 @@ function buildDistrict(cx, cz, opts) {
   islandPole.position.set(cx, 13, cz);
   districtGroup.add(islandPole);
 
-  // Boulevard spokes fanning out from the roundabout to the ring road. One
-  // spoke (highwaySpokeIndex) can instead be told to stop short, because its
-  // boulevard continues on past the ring as the inter-district highway.
+  // Boulevard spokes fanning out from the roundabout to the ring road.
   for (let i = 0; i < spokes; i++) {
     const angle = (i / spokes) * Math.PI * 2;
     const dx = Math.cos(angle), dz = Math.sin(angle);
@@ -472,79 +485,13 @@ function buildDistrict(cx, cz, opts) {
   const RING_W = LANE_W * 2;
   addCurvedRoad(cx, cz, ringR, RING_W, { withCenterLine: true, withBorders: true, segments: 128 });
 
-  // Residential cul-de-sacs branching off the ring, between spokes — each
-  // ends in a real turnaround circle, not a stub. A real local street: 2
-  // narrow lanes, no center line (too narrow to need one).
-  const LOCAL_W = LANE_W * 1.6;
-  if (withCulDeSacs) {
-    for (let i = 0; i < spokes; i++) {
-      const angle = (i / spokes) * Math.PI * 2 + Math.PI / spokes;
-      const dx = Math.cos(angle), dz = Math.sin(angle);
-      const start = [cx + dx * ringR, cz + dz * ringR];
-      const end = [cx + dx * (ringR + CULDESAC_LEN), cz + dz * (ringR + CULDESAC_LEN)];
-      addStraightRoad([start, end], LOCAL_W, { withCenterLine: false, withBorders: true });
-      addCurvedRoad(end[0], end[1], CULDESAC_TURN_R, LOCAL_W, { withCenterLine: false, withBorders: true, segments: 32 });
-    }
-  }
-
   return { cx, cz, roundaboutR, ringR, spokes };
 }
 
-// A plain street-grid town — no roundabout, no circular anything. Straight
-// avenues one way, straight streets the other, crossing in ordinary
-// four-way intersections, with a small square (not a circle) at the middle.
-function buildGridTown(cx, cz, opts) {
-  // 170m block spacing sits in the real suburban range (roughly 80-180m);
-  // the street itself is a real 2-lane local collector width.
-  const { spacing = 170, lines = 3, streetW = LANE_W * 2 } = opts || {};
-  const half = Math.floor(lines / 2);
-  const extent = spacing * (half + 1);
-
-  for (let i = -half; i <= half; i++) {
-    const x = cx + i * spacing;
-    addStraightRoad([[x, cz - extent], [x, cz + extent]], streetW, { withCenterLine: true, withBorders: true });
-    placePolesAlong([[x, cz - extent], [x, cz + extent]], 140, streetW / 2 + 6);
-  }
-  for (let i = -half; i <= half; i++) {
-    const z = cz + i * spacing;
-    addStraightRoad([[cx - extent, z], [cx + extent, z]], streetW, { withCenterLine: true, withBorders: true });
-    placePolesAlong([[cx - extent, z], [cx + extent, z]], 140, streetW / 2 + 6);
-  }
-
-  // A small rectangular town square at the middle intersection, with a gold
-  // flagpole — the town's landmark, without reaching for another circle.
-  const squareSize = streetW * 3;
-  const square = BLOCKS.cuboid(squareSize, 0.5, squareSize, GRASS);
-  square.position.set(cx, 0.25, cz);
-  square.receiveShadow = false;
-  districtGroup.add(square);
-  const flagpole = BLOCKS.cylinder(1.0, 1.0, 20, GOLD, { metalness: 0.4, roughness: 0.3 });
-  flagpole.position.set(cx, 10, cz);
-  districtGroup.add(flagpole);
-
-  return { cx, cz, extent };
-}
-
-// Pinnacle Hills — the heart of the city. Centered off the player's spawn
+// Pinnacle Hills — the only area for now. Centered off the player's spawn
 // point so the spawn marker doesn't land inside the central island.
 const CITY_CX = 0, CITY_CZ = -220;
 const city = buildDistrict(CITY_CX, CITY_CZ, { spokes: 6, ringR: 600 });
-
-// Pick one of the boulevards running out of the city (due east, spoke 0) and
-// follow it out to a second town down the highway — a plain grid this time,
-// not another roundabout-and-spokes layout.
-const HIGHWAY_ANGLE = 0; // spoke 0's direction
-const TOWN_CX = CITY_CX + Math.cos(HIGHWAY_ANGLE) * 2600;
-const TOWN_CZ = CITY_CZ + Math.sin(HIGHWAY_ANGLE) * 2600;
-const town = buildGridTown(TOWN_CX, TOWN_CZ, { lines: 3 });
-
-// The connecting highway — same dual-carriageway boulevard style — runs
-// straight from the city's roundabout edge, through (and past) its ring, all
-// the way into the grid town's central street.
-buildBoulevard([
-  [city.cx + Math.cos(HIGHWAY_ANGLE) * city.roundaboutR, city.cz + Math.sin(HIGHWAY_ANGLE) * city.roundaboutR],
-  [town.cx - town.extent, town.cz],
-]);
 
 // ---- Render loop (on-demand) ----
 let renderQueued = false;
