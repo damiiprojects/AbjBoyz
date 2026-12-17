@@ -473,35 +473,6 @@ body::after {
 }
 #hud .hud-gold { color: var(--gold-bright); font-weight: 600; }
 
-/* Dev/testing toggle — hides the textured ground plane so new models can be
-   inspected without the map image underneath them. */
-#map-toggle-btn {
-  position: fixed;
-  top: 20px;
-  right: 20px;
-  z-index: 11;
-  display: none;
-  font: 12px system-ui, sans-serif;
-  color: var(--ivory-dim);
-  background: rgba(13,32,22,0.85);
-  border: 1px solid var(--rule);
-  padding: 6px 12px;
-  cursor: pointer;
-}
-#map-toggle-btn:active { background: rgba(13,32,22,1); }
-
-/* Required credit for the OpenStreetMap-derived ground-plane texture (ODbL) */
-#map-attribution {
-  position: fixed;
-  bottom: 6px;
-  right: 8px;
-  z-index: 11;
-  display: none;
-  font-size: 10px;
-  color: rgba(243,234,211,0.45);
-  pointer-events: none;
-}
-
 /* ---------- Responsive ---------- */
 
 @media (max-width: 560px) {
