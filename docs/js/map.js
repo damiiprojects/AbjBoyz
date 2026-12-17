@@ -29,6 +29,13 @@ function darken(hex, amount) {
   const b = Math.max(0, Math.floor((n & 255) * amount));
   return `rgb(${r},${g},${b})`;
 }
+function lighten(hex, amount) {
+  const n = parseInt(hex.slice(1), 16);
+  const r = Math.min(255, Math.floor(((n >> 16) & 255) + (255 - ((n >> 16) & 255)) * amount));
+  const g = Math.min(255, Math.floor(((n >> 8) & 255) + (255 - ((n >> 8) & 255)) * amount));
+  const b = Math.min(255, Math.floor((n & 255) + (255 - (n & 255)) * amount));
+  return `rgb(${r},${g},${b})`;
+}
 
 // ---- Real Abuja map image, laid flat as a textured ground plane ----
 // Baked into the repo as a local asset (docs/assets/abuja-map.jpg) instead
@@ -277,6 +284,82 @@ function drawWindowGrid(aBase, cBase, aTop, cTop, cols, rows, color) {
   }
 }
 
+// Vertical accordion-fold panels across one wall face — the pleated-wall
+// look the Abuja National Mosque's real facade has, instead of a flat slab.
+function drawFlutedWall(aBase, cBase, aTop, cTop, strips, colorLight, colorDark) {
+  const lerp = (p0, p1, t) => ({ x: p0.x + (p1.x - p0.x) * t, y: p0.y + (p1.y - p0.y) * t });
+  for (let i = 0; i < strips; i++) {
+    const u0 = i / strips, u1 = (i + 1) / strips;
+    const b0 = lerp(aBase, cBase, u0), b1 = lerp(aBase, cBase, u1);
+    const t0 = lerp(aTop, cTop, u0), t1 = lerp(aTop, cTop, u1);
+    ctx.beginPath();
+    ctx.moveTo(b0.x, b0.y); ctx.lineTo(b1.x, b1.y); ctx.lineTo(t1.x, t1.y); ctx.lineTo(t0.x, t0.y);
+    ctx.closePath();
+    ctx.fillStyle = i % 2 === 0 ? colorLight : colorDark;
+    ctx.fill();
+  }
+}
+
+// A paved plaza with an alternating two-tone tile pattern, laid flat on
+// the ground — the courtyard in front of the real mosque.
+function drawTilePlaza(cx, cy, w, h, cols, rows, tileA, tileB) {
+  const south = metersToIso(cx - w / 2, cy - h / 2), southE = metersToIso(cx + w / 2, cy - h / 2);
+  const north = metersToIso(cx - w / 2, cy + h / 2), northE = metersToIso(cx + w / 2, cy + h / 2);
+  const sS = screenOf(south.isoX, south.isoY, 0.15), sE = screenOf(southE.isoX, southE.isoY, 0.15);
+  const nS = screenOf(north.isoX, north.isoY, 0.15), nE = screenOf(northE.isoX, northE.isoY, 0.15);
+  const lerp = (p0, p1, t) => ({ x: p0.x + (p1.x - p0.x) * t, y: p0.y + (p1.y - p0.y) * t });
+  ctx.beginPath();
+  ctx.moveTo(sS.x, sS.y); ctx.lineTo(sE.x, sE.y); ctx.lineTo(nE.x, nE.y); ctx.lineTo(nS.x, nS.y);
+  ctx.closePath();
+  ctx.strokeStyle = 'rgba(110,65,15,0.55)';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const u0 = c / cols, u1 = (c + 1) / cols, v0 = r / rows, v1 = (r + 1) / rows;
+      const b0 = lerp(sS, sE, u0), b1 = lerp(sS, sE, u1);
+      const t0 = lerp(nS, nE, u0), t1 = lerp(nS, nE, u1);
+      const p00 = lerp(b0, t0, v0), p10 = lerp(b1, t1, v0), p11 = lerp(b1, t1, v1), p01 = lerp(b0, t0, v1);
+      ctx.beginPath();
+      ctx.moveTo(p00.x, p00.y); ctx.lineTo(p10.x, p10.y); ctx.lineTo(p11.x, p11.y); ctx.lineTo(p01.x, p01.y);
+      ctx.closePath();
+      ctx.fillStyle = (r + c) % 2 === 0 ? tileA : tileB;
+      ctx.fill();
+    }
+  }
+}
+
+// One slender minaret: tapered shaft, a decorative mid-height accent band,
+// a bulb drum near the top, then a pointed spike finial — the real
+// silhouette, instead of a shaft with a flat gold cap.
+function drawMinaret(cx, cy, totalHeight, shaftColor, accentColor) {
+  const shaftH = totalHeight * 0.8;
+  isoBox(cx, cy, 5.5, 5.5, 0, 0, shaftH, shaftColor, lighten(shaftColor, 0.1));
+  isoBox(cx, cy, 7, 7, 0, shaftH * 0.5, 2.4, accentColor, accentColor);
+  isoBox(cx, cy, 7, 7, 0, shaftH, 3.5, shaftColor, accentColor);
+  const iso = metersToIso(cx, cy);
+  const coneBase = screenOf(iso.isoX, iso.isoY, shaftH + 3.5);
+  const coneTop = screenOf(iso.isoX, iso.isoY, totalHeight);
+  const tip = screenOf(iso.isoX, iso.isoY, totalHeight + 3);
+  const halfW = 3.4 * PX_PER_METER * view.scale;
+  ctx.beginPath();
+  ctx.moveTo(coneBase.x - halfW, coneBase.y);
+  ctx.lineTo(coneBase.x + halfW, coneBase.y);
+  ctx.lineTo(coneTop.x, coneTop.y);
+  ctx.closePath();
+  ctx.fillStyle = accentColor;
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(20,20,20,0.4)';
+  ctx.lineWidth = 1.3;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(coneTop.x, coneTop.y);
+  ctx.lineTo(tip.x, tip.y);
+  ctx.strokeStyle = darken(accentColor, 0.6);
+  ctx.lineWidth = 1.8;
+  ctx.stroke();
+}
+
 // Extrudes one rectangular mass (shared by most of the landmarks below).
 // Vibrant, chunky-outlined, with an optional window grid per wall face —
 // this is the shared "look" (bright saturated color + firm dark edges +
@@ -299,6 +382,12 @@ function isoBox(cx, cy, w, h, rotDeg, baseZ, height, wallColor, roofColor, opts)
     ctx.closePath();
     ctx.fillStyle = wallColor;
     ctx.fill();
+    if (opts.fluted) {
+      drawFlutedWall(aBase, cBase, aTop, cTop, opts.flutedStrips || 14, lighten(wallColor, 0.35), darken(wallColor, 0.8));
+    }
+    ctx.beginPath();
+    ctx.moveTo(aBase.x, aBase.y); ctx.lineTo(cBase.x, cBase.y); ctx.lineTo(cTop.x, cTop.y); ctx.lineTo(aTop.x, aTop.y);
+    ctx.closePath();
     ctx.strokeStyle = 'rgba(20,20,20,0.35)';
     ctx.lineWidth = 1.5;
     ctx.stroke();
@@ -320,30 +409,100 @@ function isoBox(cx, cy, w, h, rotDeg, baseZ, height, wallColor, roofColor, opts)
   return pts;
 }
 
-// Abuja National Mosque — gold dome, 4 minarets, white hall (confirmed via
-// search). Sized to actually fill its real footprint on the map, and
-// re-skinned in our own bright, saturated palette instead of a literal
-// grey/beige photo-realistic one.
+// Abuja National Mosque — built to match the real reference photos closely:
+// a wide ribbed/tiered gold dome on a dark drum, 4 corner accent domes, a
+// finial spike, 4 very tall slender minarets with bulb-and-spike tops, a
+// fluted/pleated hall facade, and a paved, tiled courtyard out front —
+// not the plain box-with-a-cap version from the first pass.
 function drawMosque(cx, cy) {
-  drawGroundShadow(cx, cy, 58);
-  isoBox(cx, cy, 100, 100, 0, 0, 24, '#F6ECCB', '#FFFBEF', { windowColor: '#6FB7E8', windowCols: 6, windowRows: 2 });
-  const minaretOffsets = [[-42, -42], [42, -42], [42, 42], [-42, 42]];
-  for (const [dx, dy] of minaretOffsets) {
-    isoBox(cx + dx, cy + dy, 7, 7, 0, 0, 62, '#FFFBEF', '#FFD23F');
-  }
+  // Paved courtyard first, so the hall sits on top of it.
+  drawTilePlaza(cx, cy + 78, 190, 120, 11, 7, '#E8A94F', '#F7DFAE');
+  drawGroundShadow(cx, cy, 62);
+
+  // Main hall: tall fluted/pleated tan walls (the real facade's folded-
+  // panel look), topped with a pale stone roof band (not a black slab —
+  // the dome itself is what should read as dark/dominant, not the roof).
+  isoBox(cx, cy, 118, 86, 0, 0, 27, '#E8D4A0', '#D8C48A', { fluted: true, flutedStrips: 18 });
+
   const domeIso = metersToIso(cx, cy);
-  const domeBase = screenOf(domeIso.isoX, domeIso.isoY, 24);
-  const r = 30 * PX_PER_METER * view.scale;
-  const grad = ctx.createRadialGradient(domeBase.x - r * 0.3, domeBase.y - r * 0.7, r * 0.1, domeBase.x, domeBase.y - r * 0.4, r);
-  grad.addColorStop(0, '#FFE69A');
-  grad.addColorStop(1, '#D9A318');
+  const roofPt = screenOf(domeIso.isoX, domeIso.isoY, 27);
+
+  // The dome itself, drawn purely in screen-pixel space so every part of
+  // it (drum, ribs, finial) is geometrically consistent — mixing meter-
+  // based and pixel-based math here is what made the first pass jagged.
+  const r = 32 * PX_PER_METER * view.scale;
+  const flat = r * 0.7;
+  const centerY = roofPt.y - r * 0.38;
+  const apex = { x: roofPt.x, y: centerY - flat };
+
+  // A thin dark base ring, drawn as a short arc peeking out from under the
+  // dome's front edge only (not a full ellipse — that read as a stray
+  // dark blob sitting in front of the dome instead of a lip under it).
   ctx.beginPath();
-  ctx.ellipse(domeBase.x, domeBase.y - r * 0.4, r, r * 0.72, 0, Math.PI, 0, true);
+  ctx.ellipse(roofPt.x, centerY, r * 1.06, flat * 0.22, 0, 0.15 * Math.PI, 0.85 * Math.PI);
+  ctx.strokeStyle = '#3A3226';
+  ctx.lineWidth = flat * 0.3;
+  ctx.stroke();
+
+  // 4 small gold corner accent domes (hemispheres), pushed out past the
+  // main dome's reach.
+  for (const [dx, dy] of [[-48, -34], [48, -34], [48, 34], [-48, 34]]) {
+    const ci = metersToIso(cx + dx, cy + dy);
+    const cBase = screenOf(ci.isoX, ci.isoY, 27);
+    const rc = 7 * PX_PER_METER * view.scale;
+    ctx.beginPath();
+    ctx.ellipse(cBase.x, cBase.y, rc, rc * 0.62, 0, Math.PI, 0, true);
+    ctx.fillStyle = '#E8B23A';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(20,20,20,0.35)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
+
+  // Main ribbed gold dome.
+  const grad = ctx.createRadialGradient(roofPt.x - r * 0.3, centerY - flat * 0.3, r * 0.1, roofPt.x, centerY, r);
+  grad.addColorStop(0, '#FFE69A');
+  grad.addColorStop(1, '#C9960E');
+  ctx.beginPath();
+  ctx.ellipse(roofPt.x, centerY, r, flat, 0, Math.PI, 0, true);
   ctx.fillStyle = grad;
   ctx.fill();
   ctx.strokeStyle = 'rgba(20,20,20,0.4)';
   ctx.lineWidth = 1.5;
   ctx.stroke();
+
+  // Rib lines (meridians) from the apex down to the dome's own rim —
+  // same ellipse geometry as the dome itself, so they sit flush on it.
+  ctx.strokeStyle = 'rgba(120,80,10,0.55)';
+  ctx.lineWidth = 1;
+  for (let i = 1; i < 8; i++) {
+    const ang = Math.PI + (i / 8) * Math.PI;
+    const rx = roofPt.x + Math.cos(ang) * r;
+    const ry = centerY + Math.sin(ang) * flat;
+    ctx.beginPath();
+    ctx.moveTo(apex.x, apex.y);
+    ctx.lineTo(rx, ry);
+    ctx.stroke();
+  }
+
+  // Finial: thin spike + small gold ball above the apex.
+  const finialTip = { x: apex.x, y: apex.y - 22 * view.scale };
+  ctx.beginPath();
+  ctx.moveTo(apex.x, apex.y);
+  ctx.lineTo(finialTip.x, finialTip.y);
+  ctx.strokeStyle = '#8A7020';
+  ctx.lineWidth = 1.8;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(finialTip.x, finialTip.y - 3 * view.scale, 2.5 * view.scale, 0, Math.PI * 2);
+  ctx.fillStyle = '#FFD966';
+  ctx.fill();
+
+  // 4 very tall, slender minarets at the hall's corners — the real
+  // mosque's minarets stand roughly twice the height of the dome.
+  for (const [dx, dy] of [[-52, -36], [52, -36], [52, 36], [-52, 36]]) {
+    drawMinaret(cx + dx, cy + dy, 112, '#FBF3E2', '#FFD23F');
+  }
 }
 
 // Supreme Court — dignified columned government block, in a bright civic
