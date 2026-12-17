@@ -204,6 +204,68 @@ function updateRemoteLabels() {
 const landmarksGroup = new THREE.Group();
 scene.add(landmarksGroup);
 
+// ---- Roads layer: real 3D geometry extruded from the actual road network ----
+// traced out of the baked map texture itself (color-masked for the orange/
+// yellow/pink arterial-road fills, cleaned up, vectorized into polygons in
+// docs/assets/roads.json — NOT hand-drawn or guessed). Each polygon is in
+// true world (x,z) meters already, from the same pixel<->world convention
+// as pixelToWorld() above.
+const roadsGroup = new THREE.Group();
+scene.add(roadsGroup);
+window.abjRoadsGroup = roadsGroup; // debug hook
+const ROAD_HEIGHT = 0.4;
+const roadMat = new THREE.MeshStandardMaterial({ color: 0x8d9094, roughness: 0.9, side: THREE.DoubleSide });
+
+fetch('assets/roads.json')
+  .then(r => r.json())
+  .then(data => {
+    const geoms = [];
+    for (const poly of data.polygons) {
+      if (!poly.outer || poly.outer.length < 3) continue;
+      const shape = new THREE.Shape();
+      // Shape is traced in a local XY plane that, after the rotateX(-90deg)
+      // below, maps local Y -> world -Z. Our polygon points are already true
+      // world (x,z), so we feed shapeY = -z to undo that flip.
+      poly.outer.forEach(([x, z], i) => {
+        if (i === 0) shape.moveTo(x, -z); else shape.lineTo(x, -z);
+      });
+      for (const hole of (poly.holes || [])) {
+        if (hole.length < 3) continue;
+        const path = new THREE.Path();
+        hole.forEach(([x, z], i) => {
+          if (i === 0) path.moveTo(x, -z); else path.lineTo(x, -z);
+        });
+        shape.holes.push(path);
+      }
+      try {
+        const geo = new THREE.ExtrudeGeometry(shape, { depth: ROAD_HEIGHT, bevelEnabled: false, curveSegments: 1 });
+        geo.rotateX(-Math.PI / 2);
+        geo.computeVertexNormals();
+        // Empirically, ExtrudeGeometry's earcut triangulation here always
+        // comes out with the top cap's normal facing down (into the ground)
+        // for these traced road polygons, regardless of point winding —
+        // reversing the input order made no difference, so earcut must be
+        // normalizing orientation internally. Flip the normals directly
+        // (not the winding/material side) so lighting treats the visible
+        // top face as facing up, the way it actually does.
+        const nrm = geo.getAttribute('normal');
+        for (let i = 0; i < nrm.count; i++) {
+          nrm.setXYZ(i, -nrm.getX(i), -nrm.getY(i), -nrm.getZ(i));
+        }
+        nrm.needsUpdate = true;
+        geoms.push(geo);
+      } catch (e) { /* skip a degenerate polygon rather than failing the whole layer */ }
+    }
+    for (const geo of geoms) {
+      const mesh = new THREE.Mesh(geo, roadMat);
+      mesh.receiveShadow = false;
+      mesh.castShadow = false;
+      roadsGroup.add(mesh);
+    }
+    requestRender();
+  })
+  .catch(() => { /* roads layer is optional decoration; game still works without it */ });
+
 // ---- Render loop (on-demand, same pattern as the old 2D version) ----
 let renderQueued = false;
 function render() {
