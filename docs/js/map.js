@@ -177,7 +177,7 @@ scene.add(CITY_GROUP);
 // OSM2World emits its own local coordinate frame, not centered on our
 // world origin — recenter it so the model's own footprint sits around
 // (0, 0), matching the ground plane and the player's spawn point.
-const CITY_RECENTER = { x: -212.29, z: -611.06 };
+const CITY_RECENTER = { x: -25.26, z: 6.73 };
 
 new GLTFLoader().load(
   'data/abuja.glb',
