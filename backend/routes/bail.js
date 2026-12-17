@@ -54,6 +54,10 @@ router.post('/request', authMiddleware, async (req, res) => {
 router.post('/:id/contribute', authMiddleware, async (req, res) => {
     const { amount } = req.body;
 
+    if (!Number.isInteger(amount) || amount <= 0) {
+        return res.status(400).json({ error: 'amount must be a positive integer' });
+    }
+
     try {
         // All of this runs atomically inside the Postgres function — wallet debit,
         // contribution log, bail total update, and the unfreeze-on-complete check.

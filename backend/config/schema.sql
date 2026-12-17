@@ -192,6 +192,10 @@ DECLARE
     v_new_raised BIGINT;
     v_is_complete BOOLEAN;
 BEGIN
+    IF p_amount IS NULL OR p_amount <= 0 THEN
+        RETURN json_build_object('error', 'amount must be a positive integer');
+    END IF;
+
     SELECT * INTO v_contributor FROM players WHERE id = p_contributor_id FOR UPDATE;
     IF v_contributor.wallet_balance < p_amount THEN
         RETURN json_build_object('error', 'insufficient funds');
