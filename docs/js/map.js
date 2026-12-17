@@ -436,24 +436,58 @@ function buildDistrict(cx, cz, opts) {
   return { cx, cz, roundaboutR, ringR, spokes };
 }
 
+// A plain street-grid town — no roundabout, no circular anything. Straight
+// avenues one way, straight streets the other, crossing in ordinary
+// four-way intersections, with a small square (not a circle) at the middle.
+function buildGridTown(cx, cz, opts) {
+  const { spacing = 300, lines = 3, streetW = 16 } = opts || {};
+  const half = Math.floor(lines / 2);
+  const extent = spacing * (half + 1);
+
+  for (let i = -half; i <= half; i++) {
+    const x = cx + i * spacing;
+    addStraightRoad([[x, cz - extent], [x, cz + extent]], streetW, { withCenterLine: true, withBorders: true });
+    placePolesAlong([[x, cz - extent], [x, cz + extent]], 140, streetW / 2 + 6);
+  }
+  for (let i = -half; i <= half; i++) {
+    const z = cz + i * spacing;
+    addStraightRoad([[cx - extent, z], [cx + extent, z]], streetW, { withCenterLine: true, withBorders: true });
+    placePolesAlong([[cx - extent, z], [cx + extent, z]], 140, streetW / 2 + 6);
+  }
+
+  // A small rectangular town square at the middle intersection, with a gold
+  // flagpole — the town's landmark, without reaching for another circle.
+  const squareSize = streetW * 3;
+  const square = BLOCKS.cuboid(squareSize, 0.5, squareSize, GRASS);
+  square.position.set(cx, 0.25, cz);
+  square.receiveShadow = false;
+  districtGroup.add(square);
+  const flagpole = BLOCKS.cylinder(1.0, 1.0, 20, GOLD, { metalness: 0.4, roughness: 0.3 });
+  flagpole.position.set(cx, 10, cz);
+  districtGroup.add(flagpole);
+
+  return { cx, cz, extent };
+}
+
 // Pinnacle Hills — the heart of the city. Centered off the player's spawn
 // point so the spawn marker doesn't land inside the central island.
 const CITY_CX = 0, CITY_CZ = -220;
 const city = buildDistrict(CITY_CX, CITY_CZ, { spokes: 6, roundaboutR: 90, ringR: 600 });
 
 // Pick one of the boulevards running out of the city (due east, spoke 0) and
-// follow it out to a second, smaller town down the highway.
+// follow it out to a second town down the highway — a plain grid this time,
+// not another roundabout-and-spokes layout.
 const HIGHWAY_ANGLE = 0; // spoke 0's direction
 const TOWN_CX = CITY_CX + Math.cos(HIGHWAY_ANGLE) * 2600;
 const TOWN_CZ = CITY_CZ + Math.sin(HIGHWAY_ANGLE) * 2600;
-const town = buildDistrict(TOWN_CX, TOWN_CZ, { spokes: 4, roundaboutR: 70, ringR: 350 });
+const town = buildGridTown(TOWN_CX, TOWN_CZ, { spacing: 300, lines: 3, streetW: 16 });
 
 // The connecting highway — same dual-carriageway boulevard style — runs
 // straight from the city's roundabout edge, through (and past) its ring, all
-// the way to the town's roundabout edge.
+// the way into the grid town's central street.
 buildBoulevard([
   [city.cx + Math.cos(HIGHWAY_ANGLE) * city.roundaboutR, city.cz + Math.sin(HIGHWAY_ANGLE) * city.roundaboutR],
-  [town.cx - Math.cos(HIGHWAY_ANGLE) * town.roundaboutR, town.cz - Math.sin(HIGHWAY_ANGLE) * town.roundaboutR],
+  [town.cx - town.extent, town.cz],
 ]);
 
 // ---- Render loop (on-demand) ----
