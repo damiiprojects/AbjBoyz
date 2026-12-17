@@ -395,16 +395,25 @@ function segmentIntersection(ax, az, bx, bz, cx, cz, dx, dz) {
   return null;
 }
 
+// Grows the network in two phases so it comes out as one tied-together
+// mesh instead of independent arms with empty gaps between them:
+//  1. Radial spokes grow outward from a single central point (the central
+//     roundabout — real roads expand out from a hub, they don't start
+//     scattered across the map).
+//  2. Ring roads are grown at increasing radii *around* that same center,
+//     explicitly crossing every spoke they reach — same thing Abuja itself
+//     does with Ring Road 1 / Ring Road 2 tying its radial avenues
+//     together. Without this, a purely radial tree is still "connected"
+//     in the graph-theory sense (everything traces back to the center)
+//     but reads as isolated spokes, because nothing ties adjacent spokes
+//     to *each other*.
+// Every segment, spoke or ring, goes through the same trim-to-first-hit
+// check against everything already placed, so ring roads actually break
+// and connect at the spokes they cross rather than floating over them.
 function growRoadNetwork() {
   const segments = []; // { x1, z1, x2, z2, cls: 'major'|'minor', deadEnd }
-  const MAX_SEGMENTS = 320;
+  const MAX_SEGMENTS = 480;
   const queue = [];
-
-  const SEED_COUNT = 6;
-  for (let i = 0; i < SEED_COUNT; i++) {
-    const angle = (i / SEED_COUNT) * Math.PI * 2 + rand(-0.25, 0.25);
-    queue.push({ x: 0, z: 0, angle, length: rand(140, 230), cls: 'major', depth: 0 });
-  }
 
   // Lays (x1,z1) for `length` at `angle`, trimming it back to the first
   // already-placed segment it crosses. Returns null if what's left is too
@@ -424,18 +433,29 @@ function growRoadNetwork() {
     return { x1, z1, x2, z2, angle, length, cls, hit };
   }
 
-  let guard = 0;
-  while (queue.length && segments.length < MAX_SEGMENTS && guard++ < 6000) {
-    const seg = queue.shift();
-    const placed = placeAndTrim(seg.x, seg.z, seg.angle, seg.length, seg.cls);
-    if (!placed) continue;
-    placed.deadEnd = false;
-    segments.push(placed);
+  // Minor side streets peel off either side of a just-placed major segment
+  // at intervals along it, queued for the same drain loop to grow further.
+  function spawnMinorBranches(placed, angle) {
+    for (let d = rand(16, 26); d < placed.length - 10; d += rand(22, 36)) {
+      const bx = placed.x1 + Math.cos(angle) * d, bz = placed.z1 + Math.sin(angle) * d;
+      [Math.PI / 2, -Math.PI / 2].forEach((turn) => {
+        if (cityRng() < 0.6) queue.push({ x: bx, z: bz, angle: angle + turn + rand(-0.12, 0.12), length: rand(28, 65), cls: 'minor', depth: 0 });
+      });
+    }
+  }
 
-    if (seg.cls === 'major') {
-      // Keep the road going (slight heading drift), and occasionally fork a
-      // new major road off it at roughly a right angle — a highway
-      // interchange, not a street corner.
+  // Grows the major network only: continues/forks 'major' queue entries,
+  // does NOT spawn minor branches — those wait until every major road has
+  // its final, post-roundabout-trim geometry, so a minor street is never
+  // anchored to a point a later trim pulls out from under it.
+  function drainMajors(limit) {
+    let guard = 0;
+    while (queue.length && segments.length < limit && guard++ < 8000) {
+      const seg = queue.shift();
+      const placed = placeAndTrim(seg.x, seg.z, seg.angle, seg.length, seg.cls);
+      if (!placed) continue;
+      placed.deadEnd = false;
+      segments.push(placed);
       if (!placed.hit && cityRng() < 0.85 && seg.depth < 10) {
         queue.push({ x: placed.x2, z: placed.z2, angle: seg.angle + rand(-0.18, 0.18), length: rand(110, 200) * Math.pow(0.9, seg.depth), cls: 'major', depth: seg.depth + 1 });
       }
@@ -443,17 +463,20 @@ function growRoadNetwork() {
         const turn = cityRng() < 0.5 ? Math.PI / 2 : -Math.PI / 2;
         queue.push({ x: placed.x2, z: placed.z2, angle: seg.angle + turn + rand(-0.2, 0.2), length: rand(90, 170), cls: 'major', depth: seg.depth + 1 });
       }
-      // Minor side streets peel off either side at intervals along it.
-      for (let d = rand(16, 26); d < placed.length - 10; d += rand(22, 36)) {
-        const bx = placed.x1 + Math.cos(seg.angle) * d, bz = placed.z1 + Math.sin(seg.angle) * d;
-        [Math.PI / 2, -Math.PI / 2].forEach((turn) => {
-          if (cityRng() < 0.6) queue.push({ x: bx, z: bz, angle: seg.angle + turn + rand(-0.12, 0.12), length: rand(28, 65), cls: 'minor', depth: 0 });
-        });
-      }
-    } else {
-      // Minor roads shrink and get less likely to continue each generation;
-      // once one stops without having run into anything, that's a dead end
-      // and gets a cul-de-sac bulb when it's drawn.
+    }
+  }
+
+  // Drains 'minor' queue entries only (run after every major is finalized).
+  function drainMinors(limit) {
+    let guard = 0;
+    while (queue.length && segments.length < limit && guard++ < 8000) {
+      const seg = queue.shift();
+      const placed = placeAndTrim(seg.x, seg.z, seg.angle, seg.length, seg.cls);
+      if (!placed) continue;
+      segments.push(placed);
+      // Minor roads shrink and get less likely to continue each
+      // generation; one that stops without hitting anything is a real
+      // dead end and gets a cul-de-sac bulb when it's drawn.
       let continued = false;
       if (!placed.hit && cityRng() < 0.55 && seg.depth < 3) {
         queue.push({ x: placed.x2, z: placed.z2, angle: seg.angle + rand(-0.3, 0.3), length: placed.length * rand(0.6, 0.9), cls: 'minor', depth: seg.depth + 1 });
@@ -467,7 +490,67 @@ function growRoadNetwork() {
       placed.deadEnd = !placed.hit && !continued;
     }
   }
-  return segments;
+
+  // ---- Phase 1: radial spokes out of the one central point ----
+  const SPOKE_COUNT = 8;
+  for (let i = 0; i < SPOKE_COUNT; i++) {
+    const angle = (i / SPOKE_COUNT) * Math.PI * 2 + rand(-0.1, 0.1); // mostly even, slightly organic
+    queue.push({ x: 0, z: 0, angle, length: rand(150, 240), cls: 'major', depth: 0 });
+  }
+  drainMajors(280);
+
+  // ---- Phase 2: ring roads around that same center, tying every spoke
+  // they reach into one mesh instead of leaving them as separate arms ----
+  const RING_RADII = [150, 300, 450];
+  RING_RADII.forEach((radius) => {
+    const vertexCount = 10 + Math.round(radius / 60);
+    const startAngle = rand(0, (Math.PI * 2) / vertexCount);
+    let prevX = null, prevZ = null;
+    for (let i = 0; i <= vertexCount; i++) {
+      const a = startAngle + (i / vertexCount) * Math.PI * 2;
+      const rr = radius + rand(-18, 18); // organic wobble, not a perfect circle
+      const x = Math.cos(a) * rr, z = Math.sin(a) * rr;
+      if (prevX !== null) {
+        const angle = Math.atan2(z - prevZ, x - prevX);
+        const length = Math.hypot(x - prevX, z - prevZ);
+        const placed = placeAndTrim(prevX, prevZ, angle, length, 'major');
+        if (placed) { placed.deadEnd = false; segments.push(placed); }
+      }
+      prevX = x; prevZ = z;
+    }
+  });
+
+  // ---- Roundabouts: cluster major-road endpoints that land within a few
+  // meters of each other (the network's real junctions); 3+ roads meeting
+  // gets a roundabout, with those roads pulled back to its rim. This
+  // mutates the major segments' endpoints, which is exactly why minor
+  // streets haven't been spawned yet — they'll anchor to the result of
+  // this, not to geometry that's about to move. ----
+  const majorSegs = segments.filter((s) => s.cls === 'major');
+  const roundabouts = [];
+  clusterEndpoints(majorSegs, 10).filter((g) => g.length >= 3).forEach((group) => {
+    const cx = group.reduce((s, p) => s + p.x, 0) / group.length;
+    const cz = group.reduce((s, p) => s + p.z, 0) / group.length;
+    const radius = Math.min(42, 15 + 3 * group.length);
+    group.forEach((p) => {
+      const s = majorSegs[p.i];
+      const farX = p.end === 1 ? s.x2 : s.x1, farZ = p.end === 1 ? s.z2 : s.z1;
+      const dx = farX - cx, dz = farZ - cz;
+      const dist = Math.hypot(dx, dz) || 1;
+      const nx = cx + (dx / dist) * (radius + 6), nz = cz + (dz / dist) * (radius + 6);
+      if (p.end === 1) { s.x1 = nx; s.z1 = nz; } else { s.x2 = nx; s.z2 = nz; }
+    });
+    roundabouts.push({ cx, cz, radius });
+  });
+  // Endpoints just moved — refresh each segment's length to match before
+  // anything (minor-branch spacing, rendering) relies on it again.
+  majorSegs.forEach((s) => { s.length = Math.hypot(s.x2 - s.x1, s.z2 - s.z1); });
+
+  // ---- Phase 3: minor side streets, spawned off the now-final majors ----
+  majorSegs.filter((s) => s.length >= 8).forEach((s) => spawnMinorBranches(s, s.angle));
+  drainMinors(MAX_SEGMENTS);
+
+  return { segments, roundabouts };
 }
 
 // Groups segment endpoints that land within `radius` of each other — these
@@ -491,28 +574,11 @@ function clusterEndpoints(segs, radius) {
   return clusters;
 }
 
-const NETWORK = growRoadNetwork();
+const { segments: NETWORK, roundabouts: ROUNDABOUTS } = growRoadNetwork();
 const majorSegs = NETWORK.filter((s) => s.cls === 'major');
 const minorSegs = NETWORK.filter((s) => s.cls === 'minor');
 
-// Place a roundabout at every major-road junction with 3+ roads meeting,
-// then pull each of those roads' endpoints back to the roundabout's rim
-// (+ a small gap) so they meet it tangent to the ring instead of driving
-// through the island.
-clusterEndpoints(majorSegs, 10).filter((g) => g.length >= 3).forEach((group) => {
-  const cx = group.reduce((s, p) => s + p.x, 0) / group.length;
-  const cz = group.reduce((s, p) => s + p.z, 0) / group.length;
-  const radius = Math.min(42, 15 + 3 * group.length);
-
-  group.forEach((p) => {
-    const s = majorSegs[p.i];
-    const farX = p.end === 1 ? s.x2 : s.x1, farZ = p.end === 1 ? s.z2 : s.z1;
-    const dx = farX - cx, dz = farZ - cz;
-    const dist = Math.hypot(dx, dz) || 1;
-    const nx = cx + (dx / dist) * (radius + 6), nz = cz + (dz / dist) * (radius + 6);
-    if (p.end === 1) { s.x1 = nx; s.z1 = nz; } else { s.x2 = nx; s.z2 = nz; }
-  });
-
+ROUNDABOUTS.forEach(({ cx, cz, radius }) => {
   const ring = buildRoundabout(radius, CROSS_STREET_W + 2);
   ring.position.set(cx, 0, cz);
   ROAD_GROUP.add(ring);
@@ -528,6 +594,7 @@ minorSegs.forEach((s) => {
 });
 
 window.abjRoadNetwork = NETWORK;
+window.abjRoundabouts = ROUNDABOUTS;
 
 // ---- Landmarks (empty for now — nothing built on the plain yet) ----
 const landmarksGroup = new THREE.Group();
