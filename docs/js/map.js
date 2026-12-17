@@ -213,6 +213,87 @@ const testRoad = buildStraightRoad(120, 10);
 testRoad.position.set(0, 0, -60);
 ROAD_GROUP.add(testRoad);
 
+// ---- Road building block, step 2: curved roads (left + right) ----
+// A curved road is a bent box — a ring-sector (annulus segment) lofted
+// between an inner and outer arc — not chained straight boxes meeting at
+// angles (that gives sharp "V" kinks at every joint). Built by hand, no
+// ExtrudeGeometry.
+function curvedSlabGeometry(innerRadius, outerRadius, startAngle, endAngle, height, segments) {
+  const positions = [], normals = [], indices = [];
+  const halfH = height / 2;
+  const n = Math.max(1, segments);
+  const outerTop = [], outerBot = [], innerTop = [], innerBot = [];
+  for (let i = 0; i <= n; i++) {
+    const t = startAngle + (endAngle - startAngle) * (i / n);
+    const c = Math.cos(t), s = Math.sin(t);
+    outerTop.push([outerRadius * c, halfH, outerRadius * s]);
+    outerBot.push([outerRadius * c, -halfH, outerRadius * s]);
+    innerTop.push([innerRadius * c, halfH, innerRadius * s]);
+    innerBot.push([innerRadius * c, -halfH, innerRadius * s]);
+  }
+  function quad(p0, p1, p2, p3, nrm) {
+    const base = positions.length / 3;
+    [p0, p1, p2, p3].forEach((p) => { positions.push(p[0], p[1], p[2]); normals.push(nrm[0], nrm[1], nrm[2]); });
+    indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  }
+  for (let i = 0; i < n; i++) {
+    quad(innerTop[i], outerTop[i], outerTop[i + 1], innerTop[i + 1], [0, 1, 0]);
+    quad(innerBot[i + 1], outerBot[i + 1], outerBot[i], innerBot[i], [0, -1, 0]);
+    const midT = startAngle + (endAngle - startAngle) * ((i + 0.5) / n);
+    quad(outerBot[i], outerTop[i], outerTop[i + 1], outerBot[i + 1], [Math.cos(midT), 0, Math.sin(midT)]);
+    quad(innerBot[i + 1], innerTop[i + 1], innerTop[i], innerBot[i], [-Math.cos(midT), 0, -Math.sin(midT)]);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setIndex(indices);
+  return geo;
+}
+
+// Builds a quarter-circle curved road of the given width and turn radius.
+// direction: 1 curves to the right as you travel along +x, -1 curves left.
+function buildCurvedRoad(radius, width, direction) {
+  const group = new THREE.Group();
+  const halfW = width / 2;
+  const startAngle = direction > 0 ? Math.PI / 2 : Math.PI / 2;
+  const sweep = Math.PI / 2; // quarter circle
+  const a0 = Math.PI / 2;
+  const a1 = direction > 0 ? a0 - sweep : a0 + sweep;
+  const lo = Math.min(a0, a1), hi = Math.max(a0, a1);
+
+  const asphalt = mesh(curvedSlabGeometry(radius - halfW, radius + halfW, lo, hi, 0.6, 32), 0x55585d);
+  asphalt.position.y = 0.3;
+  group.add(asphalt);
+
+  // Dashed center line along the arc.
+  const dashLen = 3, dashGap = 3;
+  const dashAngle = dashLen / radius, gapAngle = dashGap / radius;
+  for (let a = lo; a < hi - 1e-6; a += dashAngle + gapAngle) {
+    const a2 = Math.min(a + dashAngle, hi);
+    const dash = mesh(curvedSlabGeometry(radius - 0.15, radius + 0.15, a, a2, 0.1, 4), 0xf0f0ec, { cast: false });
+    dash.position.y = 0.65;
+    group.add(dash);
+  }
+
+  // Solid edge lines on both sides of the arc.
+  [radius - halfW + 0.3, radius + halfW - 0.3].forEach((r) => {
+    const edge = mesh(curvedSlabGeometry(r - 0.15, r + 0.15, lo, hi, 0.1, 32), 0xf0f0ec, { cast: false });
+    edge.position.y = 0.65;
+    group.add(edge);
+  });
+
+  return group;
+}
+
+// One curving right, one curving left — placed side by side near spawn.
+const curveRight = buildCurvedRoad(40, 10, 1);
+curveRight.position.set(60, 0, -60);
+ROAD_GROUP.add(curveRight);
+
+const curveLeft = buildCurvedRoad(40, 10, -1);
+curveLeft.position.set(-60, 0, -60);
+ROAD_GROUP.add(curveLeft);
+
 // ---- Render loop (on-demand) ----
 let renderQueued = false;
 function render() {
