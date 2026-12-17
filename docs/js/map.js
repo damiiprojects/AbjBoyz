@@ -236,11 +236,53 @@ const LANDMARKS = [
   { type: 'officeBlock', cx: 1150, cy: -534, label: "Police HQ" },
   { type: 'brutalistTower', cx: -1050, cy: 500, label: "Sheraton Abuja" },
   { type: 'towerCluster3', cx: -1071, cy: -1077, label: "Millennium Tower" },
-  { type: 'glassTowers4', cx: -1140, cy: -1140, label: "NNPC Towers" },
+  { type: 'glassTowers4', cx: -880, cy: -1160, label: "NNPC Towers" },
 ];
 
+// Ground shadow, the same soft dark ellipse trick drawTree already uses —
+// it's what makes a shape read as sitting ON the ground instead of floating.
+function drawGroundShadow(cx, cy, radiusMeters) {
+  const iso = metersToIso(cx, cy);
+  const s = screenOf(iso.isoX, iso.isoY, 0.1);
+  const r = radiusMeters * PX_PER_METER * view.scale;
+  ctx.beginPath();
+  ctx.ellipse(s.x, s.y, r, r * 0.5, 0, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(0,0,0,0.18)';
+  ctx.fill();
+}
+
+// Paints a grid of bright little window squares across one wall quad —
+// this (plus saturated color and a firm outline) is what makes a box read
+// as a building rather than a plain block, matching the game's own
+// toy-bright low-poly style.
+function drawWindowGrid(aBase, cBase, aTop, cTop, cols, rows, color) {
+  const lerp = (p0, p1, t) => ({ x: p0.x + (p1.x - p0.x) * t, y: p0.y + (p1.y - p0.y) * t });
+  const marginX = 0.16, marginY = 0.2, padU = 0.62, padV = 0.58;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const u0 = marginX + (c / cols) * (1 - 2 * marginX);
+      const u1 = u0 + ((1 - 2 * marginX) / cols) * padU;
+      const v0 = marginY + (r / rows) * (1 - 2 * marginY);
+      const v1 = v0 + ((1 - 2 * marginY) / rows) * padV;
+      const bot0 = lerp(aBase, cBase, u0), bot1 = lerp(aBase, cBase, u1);
+      const top0 = lerp(aTop, cTop, u0), top1 = lerp(aTop, cTop, u1);
+      const p00 = lerp(bot0, top0, v0), p10 = lerp(bot1, top1, v0);
+      const p11 = lerp(bot1, top1, v1), p01 = lerp(bot0, top0, v1);
+      ctx.beginPath();
+      ctx.moveTo(p00.x, p00.y); ctx.lineTo(p10.x, p10.y); ctx.lineTo(p11.x, p11.y); ctx.lineTo(p01.x, p01.y);
+      ctx.closePath();
+      ctx.fillStyle = color;
+      ctx.fill();
+    }
+  }
+}
+
 // Extrudes one rectangular mass (shared by most of the landmarks below).
-function isoBox(cx, cy, w, h, rotDeg, baseZ, height, wallColor, roofColor) {
+// Vibrant, chunky-outlined, with an optional window grid per wall face —
+// this is the shared "look" (bright saturated color + firm dark edges +
+// bright windows) rather than the flat, muted boxes from the first pass.
+function isoBox(cx, cy, w, h, rotDeg, baseZ, height, wallColor, roofColor, opts) {
+  opts = opts || {};
   const rot = (rotDeg * Math.PI) / 180;
   const corners = [[-w / 2, -h / 2], [w / 2, -h / 2], [w / 2, h / 2], [-w / 2, h / 2], [-w / 2, -h / 2]];
   const pts = corners.map(([dx, dy]) => {
@@ -257,6 +299,12 @@ function isoBox(cx, cy, w, h, rotDeg, baseZ, height, wallColor, roofColor) {
     ctx.closePath();
     ctx.fillStyle = wallColor;
     ctx.fill();
+    ctx.strokeStyle = 'rgba(20,20,20,0.35)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    if (opts.windowColor && (cBase.x - aBase.x) ** 2 + (cBase.y - aBase.y) ** 2 > 100) {
+      drawWindowGrid(aBase, cBase, aTop, cTop, opts.windowCols || 4, opts.windowRows || 3, opts.windowColor);
+    }
   }
   ctx.beginPath();
   pts.forEach((p, i) => {
@@ -266,101 +314,123 @@ function isoBox(cx, cy, w, h, rotDeg, baseZ, height, wallColor, roofColor) {
   ctx.closePath();
   ctx.fillStyle = roofColor;
   ctx.fill();
-  ctx.strokeStyle = darken(roofColor, 0.7);
-  ctx.lineWidth = 1;
+  ctx.strokeStyle = 'rgba(20,20,20,0.45)';
+  ctx.lineWidth = 2;
   ctx.stroke();
   return pts;
 }
 
-// Abuja National Mosque — gold anodised dome, 4 minarets, white hall.
-// (confirmed via search: gold dome, 4 minarets, white sloped-wall hall)
+// Abuja National Mosque — gold dome, 4 minarets, white hall (confirmed via
+// search). Sized to actually fill its real footprint on the map, and
+// re-skinned in our own bright, saturated palette instead of a literal
+// grey/beige photo-realistic one.
 function drawMosque(cx, cy) {
-  isoBox(cx, cy, 42, 42, 0, 0, 14, '#E8E2D0', '#F3EAD3');
-  const minaretOffsets = [[-18, -18], [18, -18], [18, 18], [-18, 18]];
+  drawGroundShadow(cx, cy, 58);
+  isoBox(cx, cy, 100, 100, 0, 0, 24, '#F6ECCB', '#FFFBEF', { windowColor: '#6FB7E8', windowCols: 6, windowRows: 2 });
+  const minaretOffsets = [[-42, -42], [42, -42], [42, 42], [-42, 42]];
   for (const [dx, dy] of minaretOffsets) {
-    isoBox(cx + dx, cy + dy, 3, 3, 0, 0, 30, '#F3EAD3', '#D4AF52');
+    isoBox(cx + dx, cy + dy, 7, 7, 0, 0, 62, '#FFFBEF', '#FFD23F');
   }
-  // Dome: a flattened gold ellipse sitting on the roof, viewed from the iso angle.
   const domeIso = metersToIso(cx, cy);
-  const domeBase = screenOf(domeIso.isoX, domeIso.isoY, 14);
-  const r = 13 * PX_PER_METER * view.scale;
+  const domeBase = screenOf(domeIso.isoX, domeIso.isoY, 24);
+  const r = 30 * PX_PER_METER * view.scale;
   const grad = ctx.createRadialGradient(domeBase.x - r * 0.3, domeBase.y - r * 0.7, r * 0.1, domeBase.x, domeBase.y - r * 0.4, r);
-  grad.addColorStop(0, '#F5D98C');
-  grad.addColorStop(1, '#B8902E');
+  grad.addColorStop(0, '#FFE69A');
+  grad.addColorStop(1, '#D9A318');
   ctx.beginPath();
   ctx.ellipse(domeBase.x, domeBase.y - r * 0.4, r, r * 0.72, 0, Math.PI, 0, true);
   ctx.fillStyle = grad;
   ctx.fill();
+  ctx.strokeStyle = 'rgba(20,20,20,0.4)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
 }
 
-// Supreme Court — dignified columned government block (stone-colored).
+// Supreme Court — dignified columned government block, in a bright civic
+// blue-and-cream palette with a bold white colonnade across the front.
 function drawColonnade(cx, cy) {
-  isoBox(cx, cy, 50, 30, 20, 0, 16, '#C9BFA8', '#DCD4BE');
-  // A row of thin light columns on the front face suggests a portico.
+  drawGroundShadow(cx, cy, 64);
+  isoBox(cx, cy, 110, 66, 20, 0, 36, '#F2E4BE', '#4F86E0', { windowColor: '#BFD9F2', windowCols: 6, windowRows: 3 });
   const rot = (20 * Math.PI) / 180;
-  for (let i = -3; i <= 3; i++) {
-    const dx = i * 6, dy = -15;
+  for (let i = -4; i <= 4; i++) {
+    const dx = i * 7, dy = -33;
     const x = cx + dx * Math.cos(rot) - dy * Math.sin(rot);
     const y = cy + dx * Math.sin(rot) + dy * Math.cos(rot);
-    isoBox(x, y, 1.6, 1.6, 20, 0, 15, '#EDE6D2', '#EDE6D2');
+    isoBox(x, y, 3.2, 3.2, 20, 0, 34, '#FFFFFF', '#FFFFFF');
   }
 }
 
-// Eagle Square — open paved plaza (not a building): eagle statue + grandstand.
+// Eagle Square — open paved plaza (not a building): a big bright paved
+// square, gold eagle-wing statue, and a covered grandstand along one edge.
 function drawPlaza(cx, cy) {
-  const rot = 0;
-  const corners = [[-35, -22], [35, -22], [35, 22], [-35, 22], [-35, -22]];
+  const corners = [[-70, -44], [70, -44], [70, 44], [-70, 44], [-70, -44]];
   const pts = corners.map(([dx, dy]) => metersToIso(cx + dx, cy + dy));
   ctx.beginPath();
   pts.forEach((p, i) => { const s = screenOf(p.isoX, p.isoY, 0.2); if (i === 0) ctx.moveTo(s.x, s.y); else ctx.lineTo(s.x, s.y); });
   ctx.closePath();
-  ctx.fillStyle = '#C7BFA9';
+  ctx.fillStyle = '#E8D2A0';
   ctx.fill();
-  // Grandstand along one edge
-  isoBox(cx, cy + 16, 50, 8, 0, 0, 6, '#8FA695', '#6E8E78');
-  // Eagle statue: a slender plinth with a gold triangular "wings" silhouette.
-  isoBox(cx, cy - 10, 3, 3, 0, 0.2, 8, '#8FA695', '#8FA695');
-  const statueIso = metersToIso(cx, cy - 10);
-  const base = screenOf(statueIso.isoX, statueIso.isoY, 8.2);
-  const wing = 11 * PX_PER_METER * view.scale;
+  ctx.strokeStyle = 'rgba(20,20,20,0.3)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  isoBox(cx, cy + 30, 100, 16, 0, 0, 14, '#FFFFFF', '#4FA83D');
+  isoBox(cx, cy - 18, 6, 6, 0, 0.2, 16, '#D9BA6A', '#D9BA6A');
+  const statueIso = metersToIso(cx, cy - 18);
+  const base = screenOf(statueIso.isoX, statueIso.isoY, 16.2);
+  const wing = 24 * PX_PER_METER * view.scale;
   ctx.beginPath();
   ctx.moveTo(base.x, base.y - wing * 0.9);
   ctx.lineTo(base.x - wing, base.y + wing * 0.25);
   ctx.lineTo(base.x, base.y - wing * 0.1);
   ctx.lineTo(base.x + wing, base.y + wing * 0.25);
   ctx.closePath();
-  ctx.fillStyle = '#D4AF52';
+  ctx.fillStyle = '#FFCC33';
+  ctx.strokeStyle = 'rgba(20,20,20,0.4)';
+  ctx.lineWidth = 1.5;
   ctx.fill();
+  ctx.stroke();
 }
 
-// Louis Edet House (Police HQ) — plain 8-storey office block.
+// Louis Edet House (Police HQ) — 8-storey office block in police blue,
+// bright lit-window grid.
 function drawOfficeBlock(cx, cy) {
-  isoBox(cx, cy, 34, 24, -10, 0, 29, '#7E8B94', '#5C6670');
+  drawGroundShadow(cx, cy, 48);
+  isoBox(cx, cy, 70, 52, -10, 0, 58, '#4D7FD6', '#1F3A66', { windowColor: '#FFE9A8', windowCols: 6, windowRows: 7 });
 }
 
-// Sheraton Abuja — brutalist, stepped/sloped-wall silhouette (12 storeys,
-// confirmed via search: described as fortress-like, sloped walls, balconies).
+// Sheraton Abuja — brutalist, stepped/sloped-wall ziggurat silhouette (12
+// storeys; search confirms sloped walls, balconies, fortress-like mass),
+// re-skinned in a warm sunset-orange palette instead of flat concrete grey.
 function drawBrutalistTower(cx, cy) {
-  isoBox(cx, cy, 46, 36, 15, 0, 14, '#B8A98C', '#A6977A');
-  isoBox(cx, cy, 36, 28, 15, 14, 12, '#AFA081', '#9D8E71');
-  isoBox(cx, cy, 26, 20, 15, 26, 10, '#A6977A', '#8F8064');
+  drawGroundShadow(cx, cy, 62);
+  isoBox(cx, cy, 104, 82, 15, 0, 30, '#D9873A', '#C06F2A', { windowColor: '#FFE3B0', windowCols: 7, windowRows: 3 });
+  isoBox(cx, cy, 80, 62, 15, 30, 26, '#E29A4C', '#C97F34', { windowColor: '#FFE3B0', windowCols: 5, windowRows: 2 });
+  isoBox(cx, cy, 56, 44, 15, 56, 22, '#ECAC5E', '#D08E3E', { windowColor: '#FFE3B0', windowCols: 4, windowRows: 2 });
 }
 
 // Millennium Tower — three tall slender cylindrical pillars clustered
-// together (confirmed via search: "three cylindrical pillars" are its
-// signature feature). Approximated as thin octagon-ish prisms (low-poly).
+// together (its confirmed "signature identity" feature). Approximated as
+// thin low-poly prisms, each a different bright color for a festive,
+// candy-cluster read rather than one dull concrete tone.
 function drawTowerCluster3(cx, cy) {
-  const offsets = [[0, 0, 56], [-9, 7, 44], [8, 8, 48]];
-  for (const [dx, dy, h] of offsets) {
-    isoBox(cx + dx, cy + dy, 7, 7, 0, 0, h, '#E3DCC9', '#CBBF9F');
+  drawGroundShadow(cx, cy, 36);
+  const towers = [
+    { dx: 0, dy: 0, h: 128, wall: '#E8C14B', roof: '#FFD966' },
+    { dx: -20, dy: 16, h: 98, wall: '#5B8FD4', roof: '#7FB0F0' },
+    { dx: 18, dy: 18, h: 110, wall: '#A567C6', roof: '#C68FE0' },
+  ];
+  for (const t of towers) {
+    isoBox(cx + t.dx, cy + t.dy, 16, 16, 0, 0, t.h, t.wall, t.roof, { windowColor: 'rgba(255,255,255,0.55)', windowCols: 2, windowRows: 8 });
   }
 }
 
-// NNPC Towers — four identical grey towers with dark tinted glass.
+// NNPC Towers — four identical towers with dark tinted glass, re-skinned
+// as bright blue-glass towers (vibrant, not flat industrial grey).
 function drawGlassTowers4(cx, cy) {
-  const offsets = [[-11, -11], [11, -11], [-11, 11], [11, 11]];
+  drawGroundShadow(cx, cy, 56);
+  const offsets = [[-25, -25], [25, -25], [-25, 25], [25, 25]];
   for (const [dx, dy] of offsets) {
-    isoBox(cx + dx, cy + dy, 14, 14, 0, 0, 38, '#6B6F73', '#2E3A45');
+    isoBox(cx + dx, cy + dy, 32, 32, 0, 0, 90, '#4F86E0', '#28407A', { windowColor: '#1F2E66', windowCols: 4, windowRows: 8 });
   }
 }
 
