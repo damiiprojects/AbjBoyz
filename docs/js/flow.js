@@ -291,6 +291,8 @@ function enterGame(player) {
   hud.innerHTML = `${player.godfather_label || player.godfather_path} &nbsp;|&nbsp; <span class="hud-gold">₦${Number(player.wallet_balance).toLocaleString()}</span>`;
   const attribution = document.getElementById('map-attribution');
   if (attribution) attribution.style.display = 'block';
+  const mapToggleBtn = document.getElementById('map-toggle-btn');
+  if (mapToggleBtn) mapToggleBtn.style.display = 'block';
 
   if (window.initPresence) window.initPresence(player);
 }

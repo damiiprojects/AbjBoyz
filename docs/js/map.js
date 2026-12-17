@@ -4,6 +4,7 @@
 // own fixed orientation (45° yaw, ~26.565° elevation) does the "isometric"
 // skewing for us — nothing here needs to fake it with 2D math anymore.
 import * as THREE from './vendor/three.module.js';
+import * as BufferGeometryUtils from './vendor/BufferGeometryUtils.js';
 
 const PX_PER_METER = 2.4; // world meters -> screen pixels at zoom/scale 1
 const ISO_ELEVATION = Math.atan(0.5); // same 2:1 dimetric angle as the old 2D version
@@ -106,6 +107,7 @@ textureLoader.load('assets/abuja-map.jpg', (tex) => {
   groundMesh = new THREE.Mesh(geo, mat);
   groundMesh.rotation.x = -Math.PI / 2;
   groundMesh.receiveShadow = true;
+  groundMesh.visible = mapPlaneVisible;
   scene.add(groundMesh);
   mapImageLoaded = true;
   requestRender();
@@ -115,6 +117,22 @@ textureLoader.load('assets/abuja-map.jpg', (tex) => {
 const gridFallback = new THREE.GridHelper(2800, 140, 0x4a9a2a, 0x6bbf3d);
 scene.add(gridFallback);
 textureLoader.manager.onLoad = () => {};
+
+// ---- Map-plane visibility toggle — so whatever's being built can be
+// inspected without the textured ground underneath it. Wired to a real
+// button (#map-toggle-btn) as well as a window hook for debugging. ----
+let mapPlaneVisible = true;
+function setMapPlaneVisible(visible) {
+  mapPlaneVisible = visible;
+  if (groundMesh) groundMesh.visible = visible;
+  gridFallback.visible = visible && !groundMesh;
+  const btn = document.getElementById('map-toggle-btn');
+  if (btn) btn.textContent = visible ? 'Hide Map' : 'Show Map';
+  requestRender();
+}
+window.abjSetMapVisible = setMapPlaneVisible;
+window.abjToggleMap = () => setMapPlaneVisible(!mapPlaneVisible);
+document.getElementById('map-toggle-btn')?.addEventListener('click', () => setMapPlaneVisible(!mapPlaneVisible));
 
 // ---- Player marker (always world-fixed at 0,0 — camera pans around it,
 // same UX as the old 2D version) ----
@@ -243,95 +261,108 @@ const BLOCKS = {
   },
 };
 
-// Demo row proving the kit — the same 7 shapes as before, now built from
-// BLOCKS instead of one-off THREE calls.
-const demoCube = BLOCKS.cube(12, 0xff6b35);
-demoCube.position.set(20, 6, 20);
-landmarksGroup.add(demoCube);
-
-const demoCuboid = BLOCKS.cuboid(10, 18, 24, 0x3fa7d6);
-demoCuboid.position.set(45, 9, 20);
-landmarksGroup.add(demoCuboid);
-
-const demoSphere = BLOCKS.sphere(8, 0x6fcf6f);
-demoSphere.position.set(70, 8, 20);
-landmarksGroup.add(demoSphere);
-
-const demoCylinder = BLOCKS.cylinder(7, 7, 20, 0xf2c94c);
-demoCylinder.position.set(95, 10, 20);
-landmarksGroup.add(demoCylinder);
-
-const demoPrism = BLOCKS.prism(9, 20, 0xbb6bd9);
-demoPrism.position.set(120, 10, 20);
-landmarksGroup.add(demoPrism);
-
-const demoCone = BLOCKS.cone(9, 20, 0xeb5757);
-demoCone.position.set(145, 10, 20);
-landmarksGroup.add(demoCone);
-
-const demoTorus = BLOCKS.torus(8, 3, 0x56ccf2);
-demoTorus.position.set(170, 10, 20);
-demoTorus.rotation.x = Math.PI / 2;
-landmarksGroup.add(demoTorus);
-
-// ---- Roads layer: real 3D geometry extruded from the actual road network ----
-// traced out of the baked map texture itself (color-masked for the orange/
-// yellow/pink arterial-road fills, cleaned up, vectorized into polygons in
-// docs/assets/roads.json — NOT hand-drawn or guessed). Each polygon is in
-// true world (x,z) meters already, from the same pixel<->world convention
-// as pixelToWorld() above.
+// ---- Roads layer, built ONLY from the BLOCKS kit (lego-style), not a
+// freeform extruded shape. docs/assets/roads.json holds:
+//   - segments: straight pieces of the real road centerline (traced from
+//     the map texture via skeletonization — see the road-building Python
+//     pipeline notes), each {a:[x,z], b:[x,z], width} in true world meters.
+//   - poles: [x,z] positions for street-light poles along the road, spaced
+//     ~45m apart, alternating sides.
+// For each segment we build, from BLOCKS.cuboid alone:
+//   - one wide flat cuboid: the black asphalt slab
+//   - one slim cuboid down the centerline: the white dashed lane line
+//   - two slim cuboids along the edges: the white border lines
+// Each category (slabs / center-lines / borders) is merged into ONE mesh
+// for the whole map (BufferGeometryUtils.mergeGeometries) so this doesn't
+// cost hundreds of draw calls. Poles are a cylinder (post) + a small cuboid
+// (lamp head) per pole, also merged per-part.
 const roadsGroup = new THREE.Group();
 scene.add(roadsGroup);
 window.abjRoadsGroup = roadsGroup; // debug hook
-const ROAD_HEIGHT = 0.4;
-const roadMat = new THREE.MeshStandardMaterial({ color: 0x8d9094, roughness: 0.9, side: THREE.DoubleSide });
+
+const ROAD_SURFACE_Y = 0.15;
+const ROAD_HEIGHT = 0.3;
+const LINE_HEIGHT = 0.06; // sits just above the asphalt, no z-fighting
+const LINE_WIDTH = 0.35;
+
+function flatSegmentGeometry(ax, az, bx, bz, width, thickness, yCenter) {
+  const dx = bx - ax, dz = bz - az;
+  const len = Math.hypot(dx, dz);
+  if (len < 0.01) return null;
+  const geo = new THREE.BoxGeometry(len, thickness, width);
+  const angle = Math.atan2(dz, dx);
+  // Box's local X is "length" — rotate about Y so it points along (dx,dz),
+  // then move to the segment's midpoint.
+  geo.rotateY(-angle);
+  geo.translate((ax + bx) / 2, yCenter, (az + bz) / 2);
+  return geo;
+}
 
 fetch('assets/roads.json')
   .then(r => r.json())
   .then(data => {
-    const geoms = [];
-    for (const poly of data.polygons) {
-      if (!poly.outer || poly.outer.length < 3) continue;
-      const shape = new THREE.Shape();
-      // Shape is traced in a local XY plane that, after the rotateX(-90deg)
-      // below, maps local Y -> world -Z. Our polygon points are already true
-      // world (x,z), so we feed shapeY = -z to undo that flip.
-      poly.outer.forEach(([x, z], i) => {
-        if (i === 0) shape.moveTo(x, -z); else shape.lineTo(x, -z);
-      });
-      for (const hole of (poly.holes || [])) {
-        if (hole.length < 3) continue;
-        const path = new THREE.Path();
-        hole.forEach(([x, z], i) => {
-          if (i === 0) path.moveTo(x, -z); else path.lineTo(x, -z);
-        });
-        shape.holes.push(path);
-      }
-      try {
-        const geo = new THREE.ExtrudeGeometry(shape, { depth: ROAD_HEIGHT, bevelEnabled: false, curveSegments: 1 });
-        geo.rotateX(-Math.PI / 2);
-        geo.computeVertexNormals();
-        // Empirically, ExtrudeGeometry's earcut triangulation here always
-        // comes out with the top cap's normal facing down (into the ground)
-        // for these traced road polygons, regardless of point winding —
-        // reversing the input order made no difference, so earcut must be
-        // normalizing orientation internally. Flip the normals directly
-        // (not the winding/material side) so lighting treats the visible
-        // top face as facing up, the way it actually does.
-        const nrm = geo.getAttribute('normal');
-        for (let i = 0; i < nrm.count; i++) {
-          nrm.setXYZ(i, -nrm.getX(i), -nrm.getY(i), -nrm.getZ(i));
+    const slabGeoms = [], centerGeoms = [], borderGeoms = [];
+    for (const seg of data.segments) {
+      const [ax, az] = seg.a, [bx, bz] = seg.b;
+      const slab = flatSegmentGeometry(ax, az, bx, bz, seg.width, ROAD_HEIGHT, ROAD_SURFACE_Y);
+      if (slab) slabGeoms.push(slab);
+      const center = flatSegmentGeometry(ax, az, bx, bz, LINE_WIDTH, LINE_HEIGHT, ROAD_SURFACE_Y + ROAD_HEIGHT / 2 + LINE_HEIGHT / 2);
+      if (center) centerGeoms.push(center);
+      // Two border lines, offset to each edge of the slab width.
+      const dx = bx - ax, dz = bz - az;
+      const len = Math.hypot(dx, dz);
+      if (len > 0.01) {
+        const px = -dz / len, pz = dx / len; // unit perpendicular
+        const off = seg.width / 2 - LINE_WIDTH / 2 - 0.15;
+        for (const side of [-1, 1]) {
+          const ox = px * off * side, oz = pz * off * side;
+          const border = flatSegmentGeometry(ax + ox, az + oz, bx + ox, bz + oz, LINE_WIDTH, LINE_HEIGHT, ROAD_SURFACE_Y + ROAD_HEIGHT / 2 + LINE_HEIGHT / 2);
+          if (border) borderGeoms.push(border);
         }
-        nrm.needsUpdate = true;
-        geoms.push(geo);
-      } catch (e) { /* skip a degenerate polygon rather than failing the whole layer */ }
+      }
     }
-    for (const geo of geoms) {
-      const mesh = new THREE.Mesh(geo, roadMat);
-      mesh.receiveShadow = false;
-      mesh.castShadow = false;
+    if (slabGeoms.length) {
+      const merged = BufferGeometryUtils.mergeGeometries(slabGeoms);
+      const mesh = new THREE.Mesh(merged, new THREE.MeshStandardMaterial({ color: 0x33363a, roughness: 0.9 }));
+      mesh.receiveShadow = true;
       roadsGroup.add(mesh);
     }
+    if (centerGeoms.length) {
+      const merged = BufferGeometryUtils.mergeGeometries(centerGeoms);
+      const mesh = new THREE.Mesh(merged, new THREE.MeshStandardMaterial({ color: 0xf2f2f2, roughness: 0.7 }));
+      roadsGroup.add(mesh);
+    }
+    if (borderGeoms.length) {
+      const merged = BufferGeometryUtils.mergeGeometries(borderGeoms);
+      const mesh = new THREE.Mesh(merged, new THREE.MeshStandardMaterial({ color: 0xf2f2f2, roughness: 0.7 }));
+      roadsGroup.add(mesh);
+    }
+
+    // Poles: a grey post (cylinder) + a dark lamp head (cuboid) on top,
+    // built from BLOCKS geometry but merged for performance.
+    const POLE_HEIGHT = 9;
+    const postGeoms = [], headGeoms = [];
+    for (const [px, pz] of (data.poles || [])) {
+      const post = new THREE.CylinderGeometry(0.18, 0.22, POLE_HEIGHT, 8);
+      post.translate(px, POLE_HEIGHT / 2, pz);
+      postGeoms.push(post);
+      const head = new THREE.BoxGeometry(0.6, 0.4, 1.6);
+      head.translate(px, POLE_HEIGHT + 0.2, pz);
+      headGeoms.push(head);
+    }
+    if (postGeoms.length) {
+      const merged = BufferGeometryUtils.mergeGeometries(postGeoms);
+      const mesh = new THREE.Mesh(merged, new THREE.MeshStandardMaterial({ color: 0x8a8d90, roughness: 0.6, metalness: 0.3 }));
+      mesh.castShadow = true;
+      roadsGroup.add(mesh);
+    }
+    if (headGeoms.length) {
+      const merged = BufferGeometryUtils.mergeGeometries(headGeoms);
+      const mesh = new THREE.Mesh(merged, new THREE.MeshStandardMaterial({ color: 0x2b2b2b, roughness: 0.5 }));
+      mesh.castShadow = true;
+      roadsGroup.add(mesh);
+    }
+
     requestRender();
   })
   .catch(() => { /* roads layer is optional decoration; game still works without it */ });
@@ -339,7 +370,7 @@ fetch('assets/roads.json')
 // ---- Render loop (on-demand, same pattern as the old 2D version) ----
 let renderQueued = false;
 function render() {
-  if (groundMesh) gridFallback.visible = false;
+  if (groundMesh && mapPlaneVisible) gridFallback.visible = false;
   updateCamera();
   syncRemotePlayers();
   renderer.render(scene, camera);
