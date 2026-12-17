@@ -33,10 +33,14 @@ function darken(hex, amount) {
 // ---- Real Abuja map image, laid flat as a textured ground plane ----
 // Free static-map image service, no API key — returns one flat PNG, so
 // there's no JSON parsing / Overpass-style failure modes to worry about.
-const MAP_CENTER_LAT = 9.0765;
-const MAP_CENTER_LNG = 7.3986;
-const MAP_ZOOM = 16;
-const MAP_IMAGE_SIZE = 640; // pixels, square
+// Central Abuja (Three Arms Zone / CBD area) — zoom 17 is a tight,
+// street-level crop (~750m across), matching the "zoomed in" reference.
+const MAP_CENTER_LAT = 9.0579;
+const MAP_CENTER_LNG = 7.4951;
+const MAP_ZOOM = 17;
+const MAP_IMAGE_SIZE = 640; // pixels, square — kept at 640 since that's
+// the verified-working size for this free static-map host; a larger
+// request risks silent rejection/clipping that can't be checked from here.
 
 // Converts the static image's pixel size into real-world meters at this
 // zoom/latitude (standard Web Mercator meters-per-pixel formula), so the

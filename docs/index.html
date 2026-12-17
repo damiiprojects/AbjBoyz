@@ -7,7 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,300..900;1,9..144,300..900&family=Inter:wght@400;500;600;700&display=swap">
-<link rel="stylesheet" href="css/style.css?v=7">
+<link rel="stylesheet" href="css/style.css?v=8">
 </head>
 <body>
 
@@ -42,7 +42,9 @@
     <div class="nameplate" id="nameplate">
       <p class="tier-label" id="tier-label"></p>
       <div class="reel-viewport" id="reel-viewport">
-        <div class="reel-track" id="reel-track"></div>
+        <div class="reel-mask">
+          <div class="reel-track" id="reel-track"></div>
+        </div>
         <div class="reel-marker reel-marker-left"></div>
         <div class="reel-marker reel-marker-right"></div>
       </div>
@@ -60,7 +62,7 @@
 <div id="hud"></div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-<script src="js/map.js?v=6"></script>
+<script src="js/map.js?v=7"></script>
 <script src="js/presence.js?v=6"></script>
 <script src="js/device.js?v=6"></script>
 <script src="js/flow.js?v=7"></script>

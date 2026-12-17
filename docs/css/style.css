@@ -344,10 +344,17 @@ body::after {
    own easing gives the natural slot/gacha "whizzes by, then settles". */
 .reel-viewport {
   position: relative;
-  overflow: hidden;
   width: 100%;
   height: clamp(64px, 11vw, 84px);
   margin: 0 0 18px;
+}
+/* Clipping and edge-fade live on this inner wrapper only, so the marker
+   lines (siblings, below) sit at full opacity right at the box edges
+   instead of fading out with the reel content. */
+.reel-mask {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
   -webkit-mask-image: linear-gradient(to right, transparent 0%, black 14%, black 86%, transparent 100%);
   mask-image: linear-gradient(to right, transparent 0%, black 14%, black 86%, transparent 100%);
 }
@@ -392,8 +399,8 @@ body::after {
   background: var(--gold);
   opacity: 0.55;
 }
-.reel-marker-left { left: 50%; margin-left: -1px; transform: translateX(-30px); }
-.reel-marker-right { left: 50%; margin-left: -1px; transform: translateX(30px); }
+.reel-marker-left { left: 2px; }
+.reel-marker-right { right: 2px; }
 
 .gauge {
   height: 4px;
