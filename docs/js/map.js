@@ -204,6 +204,16 @@ function updateRemoteLabels() {
 const landmarksGroup = new THREE.Group();
 scene.add(landmarksGroup);
 
+// A simple test cube, sitting right next to the player's spawn point.
+const testCube = new THREE.Mesh(
+  new THREE.BoxGeometry(12, 12, 12),
+  new THREE.MeshStandardMaterial({ color: 0xff6b35, roughness: 0.6 })
+);
+testCube.position.set(20, 6, 20);
+testCube.castShadow = true;
+testCube.receiveShadow = true;
+landmarksGroup.add(testCube);
+
 // ---- Roads layer: real 3D geometry extruded from the actual road network ----
 // traced out of the baked map texture itself (color-masked for the orange/
 // yellow/pink arterial-road fills, cleaned up, vectorized into polygons in
