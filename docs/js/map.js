@@ -24,6 +24,20 @@ const MAP_IMAGE_SIZE = MAP_TILE_PX * MAP_GRID;
 const metersPerPixel = (156543.03392 * Math.cos((MAP_CENTER_LAT * Math.PI) / 180)) / Math.pow(2, MAP_ZOOM);
 const mapWorldSizeMeters = MAP_IMAGE_SIZE * metersPerPixel;
 
+// Ground-plane pixel <-> world-meters conversion. The ground plane is a
+// PlaneGeometry rotated -90° about X with the map jpg as its texture.
+// Three.js textures sample with flipY=true by default, so a plane's local
+// +Y edge (which the rotateX sends to world -Z) shows the TOP of the image
+// (image row 0), and local -Y (-> world +Z) shows the BOTTOM of the image.
+// In other words: increasing image row (going down the jpg) means
+// INCREASING world Z — the opposite of the naive "image row = north-up"
+// assumption. Always use this helper when porting a landmark's pixel
+// position off the baked map texture — don't hand-roll the sign.
+function pixelToWorld(px, py) {
+  const half = MAP_IMAGE_SIZE / 2;
+  return { x: (px - half) * metersPerPixel, z: (py - half) * metersPerPixel };
+}
+
 // ---- Renderer / scene / camera ----
 const container = document.getElementById('scene-container');
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -306,9 +320,9 @@ function buildMosque() {
 
   // Courtyard
   const plazaTex = makeCheckerTexture(11, 7, '#E8A94F', '#F7DFAE');
-  const plaza = new THREE.Mesh(new THREE.PlaneGeometry(150, 100), stdMat(0xffffff, { map: plazaTex, roughness: 0.9 }));
+  const plaza = new THREE.Mesh(new THREE.PlaneGeometry(140, 140), stdMat(0xffffff, { map: plazaTex, roughness: 0.9 }));
   plaza.rotation.x = -Math.PI / 2;
-  plaza.position.set(0, 0.05, 68);
+  plaza.position.set(0, 0.05, 0);
   plaza.receiveShadow = true;
   g.add(plaza);
 
@@ -371,7 +385,14 @@ function buildMosque() {
   return g;
 }
 
-landmarksGroup.add((() => { const m = buildMosque(); m.position.set(-583, 0, 252); return m; })());
+// Pixel-measured center of the mosque's real footprint blob in
+// abuja-map.jpg (connected-component centroid): (555.8, 836.9).
+landmarksGroup.add((() => {
+  const m = buildMosque();
+  const { x, z } = pixelToWorld(555.8, 836.9);
+  m.position.set(x, 0, z);
+  return m;
+})());
 
 // ---- Render loop (on-demand, same pattern as the old 2D version) ----
 let renderQueued = false;
