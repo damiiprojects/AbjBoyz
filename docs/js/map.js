@@ -3,12 +3,10 @@
 // The camera's own fixed orientation (45° yaw, ~26.565° elevation) does the
 // "isometric" skewing for us.
 //
-// Road network: a simplified model of Abuja's Central Area (the ceremonial
-// boulevard district between the Three Arms Zone and the CBD) — three
-// parallel dual-carriageway avenues (Independence Avenue, Constitution
-// Avenue, Shehu Shagari Way) joined by cross streets, with a roundabout at
-// the ceremonial end. Real road names and realistic proportions (lane
-// widths, carriageway counts, roundabout scale); not a GPS-traced overlay.
+// Road network: traced from real OpenStreetMap data for Abuja's Central
+// Business District (data/abuja-central-roads.json — fetched from the live
+// OSM API, not generated), so street positions, names and junctions match
+// the real place rather than an approximation of it.
 import * as THREE from './vendor/three.module.js';
 
 const PX_PER_METER = 2.4; // world meters -> screen pixels at zoom/scale 1
@@ -176,14 +174,6 @@ scene.add(ROAD_GROUP);
 const ROAD_ASPHALT = 0x55585d;
 const ROAD_LINE = 0xf0f0ec;
 
-// Real-world highway specs (meters), same ones used for Nigerian federal
-// roads: a 3.5m lane, each ceremonial avenue carrying 2 lanes per direction
-// either side of a planted median, ordinary cross streets 2 lanes total.
-const LANE_W = 3.5;
-const AVENUE_CARRIAGE_W = LANE_W * 2; // 2 lanes one way
-const AVENUE_MEDIAN_W = 6; // planted median between the two carriageways
-const CROSS_STREET_W = LANE_W * 2; // 1 lane each way
-
 function mesh(geo, color, opts) {
   const mat = new THREE.MeshStandardMaterial({
     color,
@@ -311,255 +301,69 @@ function placeStraightRoad(x1, z1, x2, z2, width) {
   return road;
 }
 
-// ---- Deterministic "organic" jitter ----
-// A real grown city's side streets are never a clean rectangular grid —
-// they come in at their own angle per neighborhood, with dead ends and
-// cul-de-sacs. Math.random() would reshuffle the whole city on every page
-// load, so this is seeded: same layout every time, still irregular.
-function mulberry32(seed) {
-  return function () {
-    seed |= 0; seed = (seed + 0x6D2B79F5) | 0;
-    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-const cityRng = mulberry32(0xA6111217);
-function rand(min, max) { return min + cityRng() * (max - min); }
+// ---- Real road data ----
+// data/abuja-central-roads.json holds every OpenStreetMap "highway" way
+// inside a bounding box over Abuja's Central Business District, fetched
+// live from api.openstreetmap.org and converted from lat/lon to local
+// meters around the box's center (see the fetch/convert script this was
+// generated with; origin in the file is that center point). Each entry is
+// one OSM way: a name (often blank — most service roads have none), a
+// class ('major': motorway/trunk/primary/secondary — the named avenues;
+// 'minor': tertiary/residential/unclassified/service and the *_link
+// ramps), and its ordered point chain in meters. Real roads are already
+// split at their real junctions by OSM itself, so turning each way into a
+// chain of straight segments between consecutive points reproduces the
+// real street graph directly — no growth, no randomness, nothing invented.
 
-const LOCAL_STREET_W = LANE_W * 1.6; // ordinary neighborhood street, 1 lane either way
+const ROAD_WIDTH = { major: 14, minor: 6 };
 
-// A neighborhood street: asphalt only, no lane markings — kept deliberately
-// plain (unlike the named avenues/arterials) since a dense organic grid
-// needs hundreds of these, and markings on all of them would be clutter
-// with no payoff at this zoom.
+// An ordinary street: asphalt only, no lane markings — kept plain (unlike
+// the named avenues/arterials) since there are hundreds of these and
+// markings on all of them would be clutter with no payoff at this zoom.
 function buildLocalStreet(length, width) {
   return mesh(new THREE.BoxGeometry(length, 0.5, width), ROAD_ASPHALT, { cast: false });
 }
 function placeLocalStreet(x1, z1, x2, z2, width) {
   const length = Math.hypot(x2 - x1, z2 - z1);
-  if (length < 5) return;
+  if (length < 2) return;
   const angle = Math.atan2(z2 - z1, x2 - x1);
   const road = buildLocalStreet(length, width);
   road.position.set((x1 + x2) / 2, 0.08, (z1 + z2) / 2);
   road.rotation.y = -angle;
   ROAD_GROUP.add(road);
 }
-// The paved turning circle at the end of a dead-end street.
-function placeCulDeSacBulb(x, z, radius) {
-  const bulb = mesh(new THREE.CylinderGeometry(radius, radius, 0.5, 16), ROAD_ASPHALT, { cast: false });
-  bulb.position.set(x, 0.08, z);
-  ROAD_GROUP.add(bulb);
+
+function buildMajorRoad(length, width) {
+  return buildStraightRoad(length, width); // dashed center + solid edge lines
+}
+function placeMajorRoad(x1, z1, x2, z2, width) {
+  const length = Math.hypot(x2 - x1, z2 - z1);
+  if (length < 2) return;
+  const angle = Math.atan2(z2 - z1, x2 - x1);
+  const road = buildMajorRoad(length, width);
+  road.position.set((x1 + x2) / 2, 0, (z1 + z2) / 2);
+  road.rotation.y = -angle;
+  ROAD_GROUP.add(road);
 }
 
-// ---- Procedural road network ----
-// Nothing below places a street by its coordinates. Major roads start from
-// a few seed points and grow outward step by step (slight random turn each
-// step, occasional ~90° fork into another major road); every so often along
-// its length a major road spawns a minor side-street branch, and each of
-// those can itself branch a couple more times, shrinking and getting less
-// likely to continue each generation, same shape as an L-system. Every new
-// segment is checked against every segment already placed and trimmed back
-// to the first one it actually crosses, so what comes out the other end is
-// one connected graph, not a pile of overlapping lines. The RNG is seeded
-// (cityRng, defined above), so this is irregular but identical every load.
-
-// A major arterial is a true dual carriageway (two one-way strips either
-// side of a median), same as the named avenues; a minor road is the plain
-// single-strip local street.
-function placeDualCarriageway(x1, z1, x2, z2, laneWidth) {
+// Shortest distance from point (px,pz) to the segment (x1,z1)-(x2,z2) —
+// used below to tell whether two road pieces actually touch, including a
+// side street correctly meeting the *middle* of a main road, not just
+// endpoint-to-endpoint.
+function pointSegmentDistance(px, pz, x1, z1, x2, z2) {
   const dx = x2 - x1, dz = z2 - z1;
-  const dist = Math.hypot(dx, dz);
-  const ux = dx / dist, uz = dz / dist;
-  const px = -uz, pz = ux; // unit perpendicular
-  const offset = AVENUE_MEDIAN_W / 2 + laneWidth / 2;
-  [offset, -offset].forEach((o) => {
-    placeStraightRoad(x1 + px * o, z1 + pz * o, x2 + px * o, z2 + pz * o, laneWidth);
-  });
+  const len2 = dx * dx + dz * dz;
+  if (len2 < 1e-9) return Math.hypot(px - x1, pz - z1);
+  let t = ((px - x1) * dx + (pz - z1) * dz) / len2;
+  t = Math.max(0, Math.min(1, t));
+  return Math.hypot(px - (x1 + t * dx), pz - (z1 + t * dz));
 }
 
-// Standard segment/segment intersection test, returning the crossing point
-// and how far along a-b it falls (t in 0..1), or null if they don't cross
-// within their interiors (a small margin excludes touching endpoints, which
-// are joins, not crossings).
-function segmentIntersection(ax, az, bx, bz, cx, cz, dx, dz) {
-  const rX = bx - ax, rZ = bz - az;
-  const sX = dx - cx, sZ = dz - cz;
-  const denom = rX * sZ - rZ * sX;
-  if (Math.abs(denom) < 1e-9) return null;
-  const t = ((cx - ax) * sZ - (cz - az) * sX) / denom;
-  const u = ((cx - ax) * rZ - (cz - az) * rX) / denom;
-  if (t > 0.02 && t < 0.98 && u > 0.02 && u < 0.98) {
-    return { t, x: ax + t * rX, z: az + t * rZ };
-  }
-  return null;
-}
-
-// Grows the network in two phases so it comes out as one tied-together
-// mesh instead of independent arms with empty gaps between them:
-//  1. Radial spokes grow outward from a single central point (the central
-//     roundabout — real roads expand out from a hub, they don't start
-//     scattered across the map).
-//  2. Ring roads are grown at increasing radii *around* that same center,
-//     explicitly crossing every spoke they reach — same thing Abuja itself
-//     does with Ring Road 1 / Ring Road 2 tying its radial avenues
-//     together. Without this, a purely radial tree is still "connected"
-//     in the graph-theory sense (everything traces back to the center)
-//     but reads as isolated spokes, because nothing ties adjacent spokes
-//     to *each other*.
-// Every segment, spoke or ring, goes through the same trim-to-first-hit
-// check against everything already placed, so ring roads actually break
-// and connect at the spokes they cross rather than floating over them.
-function growRoadNetwork() {
-  const segments = []; // { x1, z1, x2, z2, cls: 'major'|'minor', deadEnd }
-  const MAX_SEGMENTS = 480;
-  const queue = [];
-
-  // Lays (x1,z1) for `length` at `angle`, trimming it back to the first
-  // already-placed segment it crosses. Returns null if what's left is too
-  // short to bother with.
-  function placeAndTrim(x1, z1, angle, length, cls) {
-    let x2 = x1 + Math.cos(angle) * length;
-    let z2 = z1 + Math.sin(angle) * length;
-    let hit = false;
-    for (const s of segments) {
-      const crossing = segmentIntersection(x1, z1, x2, z2, s.x1, s.z1, s.x2, s.z2);
-      if (crossing) {
-        const trimmedLen = Math.hypot(crossing.x - x1, crossing.z - z1);
-        if (trimmedLen < length) { length = trimmedLen; x2 = crossing.x; z2 = crossing.z; hit = true; }
-      }
-    }
-    if (length < 10) return null;
-    return { x1, z1, x2, z2, angle, length, cls, hit };
-  }
-
-  // Minor side streets peel off either side of a just-placed major segment
-  // at intervals along it, queued for the same drain loop to grow further.
-  function spawnMinorBranches(placed, angle) {
-    for (let d = rand(16, 26); d < placed.length - 10; d += rand(22, 36)) {
-      const bx = placed.x1 + Math.cos(angle) * d, bz = placed.z1 + Math.sin(angle) * d;
-      [Math.PI / 2, -Math.PI / 2].forEach((turn) => {
-        if (cityRng() < 0.6) queue.push({ x: bx, z: bz, angle: angle + turn + rand(-0.12, 0.12), length: rand(28, 65), cls: 'minor', depth: 0 });
-      });
-    }
-  }
-
-  // Grows the major network only: continues/forks 'major' queue entries,
-  // does NOT spawn minor branches — those wait until every major road has
-  // its final, post-roundabout-trim geometry, so a minor street is never
-  // anchored to a point a later trim pulls out from under it.
-  function drainMajors(limit) {
-    let guard = 0;
-    while (queue.length && segments.length < limit && guard++ < 8000) {
-      const seg = queue.shift();
-      const placed = placeAndTrim(seg.x, seg.z, seg.angle, seg.length, seg.cls);
-      if (!placed) continue;
-      placed.deadEnd = false;
-      segments.push(placed);
-      if (!placed.hit && cityRng() < 0.85 && seg.depth < 10) {
-        queue.push({ x: placed.x2, z: placed.z2, angle: seg.angle + rand(-0.18, 0.18), length: rand(110, 200) * Math.pow(0.9, seg.depth), cls: 'major', depth: seg.depth + 1 });
-      }
-      if (!placed.hit && cityRng() < 0.22 && seg.depth < 10) {
-        const turn = cityRng() < 0.5 ? Math.PI / 2 : -Math.PI / 2;
-        queue.push({ x: placed.x2, z: placed.z2, angle: seg.angle + turn + rand(-0.2, 0.2), length: rand(90, 170), cls: 'major', depth: seg.depth + 1 });
-      }
-    }
-  }
-
-  // Drains 'minor' queue entries only (run after every major is finalized).
-  function drainMinors(limit) {
-    let guard = 0;
-    while (queue.length && segments.length < limit && guard++ < 8000) {
-      const seg = queue.shift();
-      const placed = placeAndTrim(seg.x, seg.z, seg.angle, seg.length, seg.cls);
-      if (!placed) continue;
-      segments.push(placed);
-      // Minor roads shrink and get less likely to continue each
-      // generation; one that stops without hitting anything is a real
-      // dead end and gets a cul-de-sac bulb when it's drawn.
-      let continued = false;
-      if (!placed.hit && cityRng() < 0.55 && seg.depth < 3) {
-        queue.push({ x: placed.x2, z: placed.z2, angle: seg.angle + rand(-0.3, 0.3), length: placed.length * rand(0.6, 0.9), cls: 'minor', depth: seg.depth + 1 });
-        continued = true;
-      }
-      if (!placed.hit && cityRng() < 0.3 && seg.depth < 2) {
-        const turn = cityRng() < 0.5 ? Math.PI / 2 : -Math.PI / 2;
-        queue.push({ x: placed.x2, z: placed.z2, angle: seg.angle + turn + rand(-0.2, 0.2), length: rand(24, 50), cls: 'minor', depth: seg.depth + 1 });
-        continued = true;
-      }
-      placed.deadEnd = !placed.hit && !continued;
-    }
-  }
-
-  // ---- Phase 1: radial spokes out of the one central point ----
-  const SPOKE_COUNT = 8;
-  for (let i = 0; i < SPOKE_COUNT; i++) {
-    const angle = (i / SPOKE_COUNT) * Math.PI * 2 + rand(-0.1, 0.1); // mostly even, slightly organic
-    queue.push({ x: 0, z: 0, angle, length: rand(150, 240), cls: 'major', depth: 0 });
-  }
-  drainMajors(280);
-
-  // ---- Phase 2: ring roads around that same center, tying every spoke
-  // they reach into one mesh instead of leaving them as separate arms ----
-  const RING_RADII = [150, 300, 450];
-  RING_RADII.forEach((radius) => {
-    const vertexCount = 10 + Math.round(radius / 60);
-    const startAngle = rand(0, (Math.PI * 2) / vertexCount);
-    let prevX = null, prevZ = null;
-    for (let i = 0; i <= vertexCount; i++) {
-      const a = startAngle + (i / vertexCount) * Math.PI * 2;
-      const rr = radius + rand(-18, 18); // organic wobble, not a perfect circle
-      const x = Math.cos(a) * rr, z = Math.sin(a) * rr;
-      if (prevX !== null) {
-        const angle = Math.atan2(z - prevZ, x - prevX);
-        const length = Math.hypot(x - prevX, z - prevZ);
-        const placed = placeAndTrim(prevX, prevZ, angle, length, 'major');
-        if (placed) { placed.deadEnd = false; segments.push(placed); }
-      }
-      prevX = x; prevZ = z;
-    }
-  });
-
-  // ---- Roundabouts: cluster major-road endpoints that land within a few
-  // meters of each other (the network's real junctions); 3+ roads meeting
-  // gets a roundabout, with those roads pulled back to its rim. This
-  // mutates the major segments' endpoints, which is exactly why minor
-  // streets haven't been spawned yet — they'll anchor to the result of
-  // this, not to geometry that's about to move. ----
-  const majorSegs = segments.filter((s) => s.cls === 'major');
-  const roundabouts = [];
-  clusterEndpoints(majorSegs, 10).filter((g) => g.length >= 3).forEach((group) => {
-    const cx = group.reduce((s, p) => s + p.x, 0) / group.length;
-    const cz = group.reduce((s, p) => s + p.z, 0) / group.length;
-    const radius = Math.min(42, 15 + 3 * group.length);
-    group.forEach((p) => {
-      const s = majorSegs[p.i];
-      const farX = p.end === 1 ? s.x2 : s.x1, farZ = p.end === 1 ? s.z2 : s.z1;
-      const dx = farX - cx, dz = farZ - cz;
-      const dist = Math.hypot(dx, dz) || 1;
-      // -4 (not +N): the road's end needs to land *inside* the ring's
-      // outer edge so the asphalt overlaps it, not past it — the previous
-      // "+6" put a 6m strip of bare grass between every road and every
-      // roundabout it was supposed to join.
-      const nx = cx + (dx / dist) * (radius - 4), nz = cz + (dz / dist) * (radius - 4);
-      if (p.end === 1) { s.x1 = nx; s.z1 = nz; } else { s.x2 = nx; s.z2 = nz; }
-    });
-    roundabouts.push({ cx, cz, radius });
-  });
-  // Endpoints just moved — refresh each segment's length to match before
-  // anything (minor-branch spacing, rendering) relies on it again.
-  majorSegs.forEach((s) => { s.length = Math.hypot(s.x2 - s.x1, s.z2 - s.z1); });
-
-  // ---- Phase 3: minor side streets, spawned off the now-final majors ----
-  majorSegs.filter((s) => s.length >= 8).forEach((s) => spawnMinorBranches(s, s.angle));
-  drainMinors(MAX_SEGMENTS);
-
-  return { segments, roundabouts };
-}
-
-// Groups segment endpoints that land within `radius` of each other — these
-// are the network's junctions. A group of 3+ major-road endpoints is where
-// a roundabout goes instead of a plain crossing.
+// Groups segment endpoints that land within `radius` of each other — real
+// OSM junctions share the exact same node, so these cluster at distance 0.
+// A group of 3+ major-road endpoints gets a roundabout instead of a plain
+// crossing (a stylistic choice, same as the rest of this project's roads —
+// most of these are ordinary junctions in reality, not actual roundabouts).
 function clusterEndpoints(segs, radius) {
   const points = [];
   segs.forEach((s, i) => { points.push({ x: s.x1, z: s.z1, i, end: 1 }); points.push({ x: s.x2, z: s.z2, i, end: 2 }); });
@@ -578,31 +382,18 @@ function clusterEndpoints(segs, radius) {
   return clusters;
 }
 
-// Shortest distance from point (px,pz) to the segment (x1,z1)-(x2,z2) —
-// used below to tell whether two road pieces actually touch, including a
-// side street correctly meeting the *middle* of a main road, not just
-// endpoint-to-endpoint.
-function pointSegmentDistance(px, pz, x1, z1, x2, z2) {
-  const dx = x2 - x1, dz = z2 - z1;
-  const len2 = dx * dx + dz * dz;
-  if (len2 < 1e-9) return Math.hypot(px - x1, pz - z1);
-  let t = ((px - x1) * dx + (pz - z1) * dz) / len2;
-  t = Math.max(0, Math.min(1, t));
-  return Math.hypot(px - (x1 + t * dx), pz - (z1 + t * dz));
-}
-
 // Drops (a) any segment too short to leave visible asphalt once drawn —
 // it would have no road texture on screen at all — and (b) every segment
 // that isn't part of the one network everything else belongs to, treating
 // each roundabout as uniting every road trimmed back to its rim.
 function pruneToMainConnectedNetwork(rawSegments, roundabouts) {
-  const segs = rawSegments.filter((s) => Math.hypot(s.x2 - s.x1, s.z2 - s.z1) >= (s.cls === 'major' ? 8 : 5));
+  const segs = rawSegments.filter((s) => Math.hypot(s.x2 - s.x1, s.z2 - s.z1) >= (s.cls === 'major' ? 4 : 3));
   const n = segs.length;
   const parent = Array.from({ length: n }, (_, i) => i);
   function find(a) { while (parent[a] !== a) { parent[a] = parent[parent[a]]; a = parent[a]; } return a; }
   function union(a, b) { const ra = find(a), rb = find(b); if (ra !== rb) parent[ra] = rb; }
 
-  const TOUCH_DIST = 2.5;
+  const TOUCH_DIST = 1.5;
   for (let i = 0; i < n; i++) {
     for (let j = i + 1; j < n; j++) {
       const a = segs[i], b = segs[j];
@@ -635,28 +426,63 @@ function pruneToMainConnectedNetwork(rawSegments, roundabouts) {
   return { segments: keptSegments, roundabouts: keptRoundabouts };
 }
 
-const grown = growRoadNetwork();
-const { segments: NETWORK, roundabouts: ROUNDABOUTS } = pruneToMainConnectedNetwork(grown.segments, grown.roundabouts);
-const majorSegs = NETWORK.filter((s) => s.cls === 'major');
-const minorSegs = NETWORK.filter((s) => s.cls === 'minor');
+// Turns each OSM way's point chain into individual straight segments
+// between consecutive points — this *is* the real street graph; nothing
+// here invents a path, it just breaks each polyline into drawable pieces.
+function waysToSegments(ways) {
+  const segments = [];
+  ways.forEach((way) => {
+    for (let i = 0; i < way.pts.length - 1; i++) {
+      const [x1, z1] = way.pts[i], [x2, z2] = way.pts[i + 1];
+      if (Math.hypot(x2 - x1, z2 - z1) < 0.5) continue; // duplicate/near-duplicate node
+      segments.push({ x1, z1, x2, z2, cls: way.cls });
+    }
+  });
+  return segments;
+}
 
-ROUNDABOUTS.forEach(({ cx, cz, radius }) => {
-  const ring = buildRoundabout(radius, CROSS_STREET_W + 2);
-  ring.position.set(cx, 0, cz);
-  ROAD_GROUP.add(ring);
-});
+async function loadRealRoadNetwork() {
+  const res = await fetch('data/abuja-central-roads.json');
+  const data = await res.json();
+  const rawSegments = waysToSegments(data.ways);
 
-majorSegs.forEach((s) => {
-  placeDualCarriageway(s.x1, s.z1, s.x2, s.z2, AVENUE_CARRIAGE_W);
-});
-minorSegs.forEach((s) => {
-  placeLocalStreet(s.x1, s.z1, s.x2, s.z2, LOCAL_STREET_W);
-  if (s.deadEnd) placeCulDeSacBulb(s.x2, s.z2, LOCAL_STREET_W * 0.85);
-});
+  // Roundabouts at real junctions where 3+ major roads meet (see
+  // clusterEndpoints' comment on why this is a stylistic call, not a claim
+  // every one of these is an actual roundabout in reality).
+  const majorOnly = rawSegments.filter((s) => s.cls === 'major');
+  const roundabouts = [];
+  clusterEndpoints(majorOnly, 6).filter((g) => g.length >= 3).forEach((group) => {
+    const cx = group.reduce((s, p) => s + p.x, 0) / group.length;
+    const cz = group.reduce((s, p) => s + p.z, 0) / group.length;
+    const radius = Math.min(40, 14 + 3 * group.length);
+    group.forEach((p) => {
+      const s = majorOnly[p.i];
+      const farX = p.end === 1 ? s.x2 : s.x1, farZ = p.end === 1 ? s.z2 : s.z1;
+      const dx = farX - cx, dz = farZ - cz;
+      const dist = Math.hypot(dx, dz) || 1;
+      const nx = cx + (dx / dist) * (radius - 4), nz = cz + (dz / dist) * (radius - 4);
+      if (p.end === 1) { s.x1 = nx; s.z1 = nz; } else { s.x2 = nx; s.z2 = nz; }
+    });
+    roundabouts.push({ cx, cz, radius });
+  });
 
-window.abjRoadNetwork = NETWORK;
-window.abjRoundabouts = ROUNDABOUTS;
+  const { segments: NETWORK, roundabouts: ROUNDABOUTS } = pruneToMainConnectedNetwork(rawSegments, roundabouts);
 
+  ROUNDABOUTS.forEach(({ cx, cz, radius }) => {
+    const ring = buildRoundabout(radius, ROAD_WIDTH.minor + 2);
+    ring.position.set(cx, 0, cz);
+    ROAD_GROUP.add(ring);
+  });
+  NETWORK.forEach((s) => {
+    if (s.cls === 'major') placeMajorRoad(s.x1, s.z1, s.x2, s.z2, ROAD_WIDTH.major);
+    else placeLocalStreet(s.x1, s.z1, s.x2, s.z2, ROAD_WIDTH.minor);
+  });
+
+  window.abjRoadNetwork = NETWORK;
+  window.abjRoundabouts = ROUNDABOUTS;
+  requestRender();
+}
+loadRealRoadNetwork();
 // ---- Landmarks (empty for now — nothing built on the plain yet) ----
 const landmarksGroup = new THREE.Group();
 scene.add(landmarksGroup);
