@@ -15,6 +15,7 @@ const ZOOM_SENSITIVITY := 0.3
 const SCROLL_ZOOM_STEP := 2.0
 const JOYSTICK_RADIUS := 80.0
 const JOYSTICK_KNOB_RADIUS := 32.0
+const MAX_LOOK_DELTA := 60.0 # caps a single frame's look jump, so a stray touch/mouse event can't snap the camera
 
 # Real road centerlines for Abuja's Central Area (major roads), taken from
 # OpenStreetMap and converted to local meters, centered on their own
@@ -488,8 +489,9 @@ func _draw_joystick() -> void:
 
 
 func _apply_look(relative: Vector2, sensitivity: float) -> void:
-	yaw -= relative.x * sensitivity
-	pitch -= relative.y * sensitivity
+	var clamped_relative := relative.limit_length(MAX_LOOK_DELTA)
+	yaw -= clamped_relative.x * sensitivity
+	pitch -= clamped_relative.y * sensitivity
 	pitch = clamp(pitch, -PITCH_LIMIT, PITCH_LIMIT)
 	camera.rotation.y = yaw
 	camera.rotation.x = pitch
@@ -521,9 +523,13 @@ func _process(delta: float) -> void:
 		right /= flat_len
 		forward /= flat_len
 
+	# Horizontal movement uses yaw only, not the camera's full basis — so
+	# looking up or down (pitch) never makes "forward" climb or dive; only
+	# E/Q move vertically, exactly as before.
+	var yaw_basis := Basis(Vector3.UP, yaw)
 	var input_dir := Vector3.ZERO
-	input_dir += camera.global_transform.basis.x * right
-	input_dir -= camera.global_transform.basis.z * forward
+	input_dir += yaw_basis.x * right
+	input_dir -= yaw_basis.z * forward
 	if Input.is_key_pressed(KEY_E):
 		input_dir += Vector3.UP
 	if Input.is_key_pressed(KEY_Q):
