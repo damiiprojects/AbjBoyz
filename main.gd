@@ -1,10 +1,18 @@
+@tool
 extends Node3D
-# Everything in this scene is built here, in code, rather than hand-placed
-# in the editor or imported from an external file — the ground, lighting,
-# camera, touch UI, and the road network are all generated at runtime.
+# The ground, lighting, camera and touch UI are built in code at runtime,
+# same as always — no editor placement, no external files.
+#
+# The road network is different: click "Generate Road Network" in the
+# Inspector (this script, in the editor) to build it. Every road segment,
+# bend joint, lane-line piece and pavement block is created as its own real
+# MeshInstance3D node, added under "RoadNetwork" and saved into the scene —
+# so after generating, save the scene once, and from then on every one of
+# those blocks is an ordinary node you can select, move or delete by hand,
+# right in the editor, like anything else in the scene.
 
 const GROUND_SIZE := Vector2(4000, 4000)
-const GROUND_COLOR := Color(0.494, 0.827, 0.129) # green floor
+const GROUND_COLOR := Color(0.231, 0.455, 0.161) # muted, natural grass green
 
 const CAMERA_SPEED := 30.0
 const CAMERA_SPEED_FAST := 80.0
@@ -23,8 +31,23 @@ const MAX_LOOK_DELTA := 60.0 # caps a single frame's look jump, so a stray touch
 # external file, no binary asset — just real-world road shapes instead of
 # a made-up grid. One road per line, points as "x,y" separated by spaces.
 const ROAD_WIDTH := 10.0
-const ROAD_COLOR := Color(0.15, 0.15, 0.17)
-const ROAD_Y := 0.1 # above the ground, to avoid z-fighting
+const ROAD_COLOR := Color(0.18, 0.18, 0.2)
+const ROAD_THICKNESS := 0.3 # the road is an actual raised slab, not a flat plane
+
+# A thin painted line down the middle of every road, drawn as its own
+# blocks that just follow the same road points — no new points, no change
+# to where roads start/end or meet, so it can't affect road topology.
+const LINE_WIDTH := 0.3
+const LINE_COLOR := Color(0.9, 0.85, 0.3)
+const LINE_THICKNESS := 0.05
+
+# Block pavement running alongside each road, on both sides, as a raised
+# cuboid (not a flat painted strip).
+const SIDEWALK_WIDTH := 2.0
+const SIDEWALK_COLOR := Color(0.62, 0.6, 0.56)
+const SIDEWALK_HEIGHT := 0.45 # a bit above ROAD_THICKNESS, like a real curb
+
+const ROAD_NETWORK_NAME := "RoadNetwork"
 
 const ROAD_DATA := """
 25.0,-478.2 -4.3,-524.0
@@ -228,6 +251,8 @@ const ROAD_DATA := """
 -617.5,-92.8 -512.1,-160.1
 """
 
+@export_tool_button("Generate Road Network") var generate_road_network_button: Callable = _generate_road_network
+
 var camera: Camera3D
 var yaw := 0.0
 var pitch := deg_to_rad(-25)
@@ -247,9 +272,10 @@ var joystick_vector := Vector2.ZERO # x: right, y: screen-down, each -1..1
 
 
 func _ready() -> void:
+	if Engine.is_editor_hint():
+		return
 	_build_environment()
 	_build_ground()
-	_build_roads()
 	_build_light()
 	_build_camera()
 	_build_touch_ui()
@@ -295,28 +321,117 @@ func _build_ground() -> void:
 	ground.add_child(collision_shape)
 
 
-func _build_roads() -> void:
-	var material := StandardMaterial3D.new()
-	material.albedo_color = ROAD_COLOR
-	material.cull_mode = BaseMaterial3D.CULL_DISABLED
-	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+func _generate_road_network() -> void:
+	var existing := get_node_or_null(ROAD_NETWORK_NAME)
+	if existing:
+		existing.free()
 
-	# All roads share one mesh instead of one each. Same triangles, same
-	# look — but a mesh instance is a GPU draw call, and ~200 of them was
-	# the main cause of lag, especially on web/mobile.
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	st.set_normal(Vector3.UP)
+	var scene_root: Node = self
+	if Engine.is_editor_hint() and get_tree() and get_tree().edited_scene_root:
+		scene_root = get_tree().edited_scene_root
 
-	for path in _parse_road_data():
-		_append_road_strip(st, path)
+	var network := Node3D.new()
+	network.name = ROAD_NETWORK_NAME
+	_add_owned_child(self, network, scene_root)
 
-	var roads := MeshInstance3D.new()
-	roads.name = "Roads"
-	roads.mesh = st.commit()
-	roads.material_override = material
-	roads.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(roads)
+	var road_material := StandardMaterial3D.new()
+	road_material.albedo_color = ROAD_COLOR
+	road_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+
+	var line_material := StandardMaterial3D.new()
+	line_material.albedo_color = LINE_COLOR
+	line_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+
+	var sidewalk_material := StandardMaterial3D.new()
+	sidewalk_material.albedo_color = SIDEWALK_COLOR
+	sidewalk_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+
+	var roads_node := Node3D.new()
+	roads_node.name = "Roads"
+	_add_owned_child(network, roads_node, scene_root)
+
+	var lines_node := Node3D.new()
+	lines_node.name = "RoadLines"
+	_add_owned_child(network, lines_node, scene_root)
+
+	var sidewalks_node := Node3D.new()
+	sidewalks_node.name = "Sidewalks"
+	_add_owned_child(network, sidewalks_node, scene_root)
+
+	var paths := _parse_road_data()
+	var sidewalk_offset := ROAD_WIDTH * 0.5 + SIDEWALK_WIDTH * 0.5
+
+	for i in range(paths.size()):
+		var points: Array = paths[i]
+
+		var road_group := Node3D.new()
+		road_group.name = "Road_%d" % i
+		_add_owned_child(roads_node, road_group, scene_root)
+		_build_strip_nodes(road_group, points, ROAD_WIDTH, 0.0, ROAD_THICKNESS, road_material, "Road_%d" % i, scene_root)
+
+		var line_group := Node3D.new()
+		line_group.name = "Line_%d" % i
+		_add_owned_child(lines_node, line_group, scene_root)
+		_build_strip_nodes(line_group, points, LINE_WIDTH, ROAD_THICKNESS, ROAD_THICKNESS + LINE_THICKNESS, line_material, "Line_%d" % i, scene_root)
+
+		var left_points := _offset_path(points, 1.0, sidewalk_offset)
+		var right_points := _offset_path(points, -1.0, sidewalk_offset)
+
+		var sidewalk_left_group := Node3D.new()
+		sidewalk_left_group.name = "Sidewalk_%d_L" % i
+		_add_owned_child(sidewalks_node, sidewalk_left_group, scene_root)
+		_build_strip_nodes(sidewalk_left_group, left_points, SIDEWALK_WIDTH, 0.0, SIDEWALK_HEIGHT, sidewalk_material, "Sidewalk_%d_L" % i, scene_root)
+
+		var sidewalk_right_group := Node3D.new()
+		sidewalk_right_group.name = "Sidewalk_%d_R" % i
+		_add_owned_child(sidewalks_node, sidewalk_right_group, scene_root)
+		_build_strip_nodes(sidewalk_right_group, right_points, SIDEWALK_WIDTH, 0.0, SIDEWALK_HEIGHT, sidewalk_material, "Sidewalk_%d_R" % i, scene_root)
+
+
+func _add_owned_child(parent: Node, child: Node, scene_root: Node) -> void:
+	parent.add_child(child)
+	child.owner = scene_root
+
+
+func _build_strip_nodes(parent: Node, points: Array, width: float, bottom_y: float, top_y: float, material: Material, name_prefix: String, scene_root: Node) -> void:
+	# One real MeshInstance3D box per segment, plus one cylinder per point
+	# to seal every bend (and junction, and dead end) regardless of the
+	# turn's angle — same geometry idea as before, just as separate nodes
+	# instead of one shared mesh.
+	for i in range(points.size() - 1):
+		var a: Vector2 = points[i]
+		var b: Vector2 = points[i + 1]
+		var length: float = a.distance_to(b)
+		if length <= 0.0001:
+			continue
+		var dir := (b - a).normalized()
+		var perp := Vector2(-dir.y, dir.x)
+		var mid := (a + b) * 0.5
+
+		var seg := MeshInstance3D.new()
+		seg.name = "%s_Seg%d" % [name_prefix, i]
+		var box := BoxMesh.new()
+		box.size = Vector3(width, top_y - bottom_y, length)
+		seg.mesh = box
+		seg.material_override = material
+		seg.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var seg_basis := Basis(Vector3(perp.x, 0, perp.y), Vector3.UP, Vector3(dir.x, 0, dir.y))
+		seg.transform = Transform3D(seg_basis, Vector3(mid.x, (bottom_y + top_y) * 0.5, mid.y))
+		_add_owned_child(parent, seg, scene_root)
+
+	for i in range(points.size()):
+		var p: Vector2 = points[i]
+		var joint := MeshInstance3D.new()
+		joint.name = "%s_Joint%d" % [name_prefix, i]
+		var cyl := CylinderMesh.new()
+		cyl.top_radius = width * 0.5
+		cyl.bottom_radius = width * 0.5
+		cyl.height = top_y - bottom_y
+		joint.mesh = cyl
+		joint.material_override = material
+		joint.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		joint.position = Vector3(p.x, (bottom_y + top_y) * 0.5, p.y)
+		_add_owned_child(parent, joint, scene_root)
 
 
 func _parse_road_data() -> Array:
@@ -334,48 +449,29 @@ func _parse_road_data() -> Array:
 	return paths
 
 
-func _append_road_strip(st: SurfaceTool, points: Array) -> void:
-	for i in range(points.size() - 1):
-		var a: Vector2 = points[i]
-		var b: Vector2 = points[i + 1]
-		var dir := (b - a).normalized()
-		var perp := Vector2(-dir.y, dir.x) * (ROAD_WIDTH * 0.5)
-
-		var p0 := Vector3(a.x + perp.x, ROAD_Y, a.y + perp.y)
-		var p1 := Vector3(a.x - perp.x, ROAD_Y, a.y - perp.y)
-		var p2 := Vector3(b.x + perp.x, ROAD_Y, b.y + perp.y)
-		var p3 := Vector3(b.x - perp.x, ROAD_Y, b.y - perp.y)
-
-		st.add_vertex(p0)
-		st.add_vertex(p2)
-		st.add_vertex(p1)
-
-		st.add_vertex(p1)
-		st.add_vertex(p2)
-		st.add_vertex(p3)
-
-	# Straight segments alone leave a gap at every bend, since the outer and
-	# inner edges of two segments meeting at an angle don't line up. A round
-	# "joint" disc at each point fills that gap regardless of the turn's
-	# angle, without needing real curve/miter geometry. Every point gets one
-	# (not just interior ones), so two separate road lines that end at the
-	# same junction coordinate still seal together with no sliver gap.
+func _offset_path(points: Array, side: float, offset_distance: float) -> Array:
+	# A path running parallel to the given one, shifted sideways by
+	# offset_distance — one point per input point, each pushed out along
+	# the average of its neighboring segment directions, so the result
+	# bends the same way the original does.
+	var path := []
+	var last := points.size() - 1
 	for i in range(points.size()):
-		_add_joint_fan(st, points[i])
-
-
-func _add_joint_fan(st: SurfaceTool, center: Vector2) -> void:
-	var radius := ROAD_WIDTH * 0.5
-	var segments := 50
-	var center_vertex := Vector3(center.x, ROAD_Y, center.y)
-	for i in range(segments):
-		var angle_a := (float(i) / segments) * TAU
-		var angle_b := (float(i + 1) / segments) * TAU
-		var pa := Vector3(center.x + cos(angle_a) * radius, ROAD_Y, center.y + sin(angle_a) * radius)
-		var pb := Vector3(center.x + cos(angle_b) * radius, ROAD_Y, center.y + sin(angle_b) * radius)
-		st.add_vertex(center_vertex)
-		st.add_vertex(pa)
-		st.add_vertex(pb)
+		var p: Vector2 = points[i]
+		var dir := Vector2.ZERO
+		if i > 0:
+			var prev: Vector2 = points[i - 1]
+			dir += (p - prev).normalized()
+		if i < last:
+			var next: Vector2 = points[i + 1]
+			dir += (next - p).normalized()
+		if dir.length() <= 0.0001:
+			dir = Vector2.RIGHT
+		else:
+			dir = dir.normalized()
+		var perp := Vector2(-dir.y, dir.x)
+		path.append(p + perp * side * offset_distance)
+	return path
 
 
 func _build_light() -> void:
@@ -400,6 +496,8 @@ func _build_camera() -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if Engine.is_editor_hint():
+		return
 	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
 		if Input.get_mouse_mode() == Input.MOUSE_MODE_CAPTURED:
 			Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
@@ -502,6 +600,8 @@ func _dolly(amount: float) -> void:
 
 
 func _process(delta: float) -> void:
+	if Engine.is_editor_hint():
+		return
 	var speed := CAMERA_SPEED_FAST if Input.is_key_pressed(KEY_SHIFT) else CAMERA_SPEED
 
 	var right := 0.0
