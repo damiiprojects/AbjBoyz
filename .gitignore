@@ -1,3 +1,7 @@
-node_modules/
-.env
-*.log
+# Godot
+.godot/
+*.translation
+export_presets.cfg
+
+# OS
+.DS_Store
