@@ -9,8 +9,10 @@ const GROUND_COLOR := Color(0.494, 0.827, 0.129) # green floor
 const CAMERA_SPEED := 30.0
 const CAMERA_SPEED_FAST := 80.0
 const MOUSE_SENSITIVITY := 0.003
-const TOUCH_LOOK_SENSITIVITY := 0.004
+const TOUCH_LOOK_SENSITIVITY := 0.0015
 const PITCH_LIMIT := deg_to_rad(89)
+const ZOOM_SENSITIVITY := 0.3
+const SCROLL_ZOOM_STEP := 2.0
 
 # Real road centerlines for Abuja's Central Area (major roads), taken from
 # OpenStreetMap and converted to local meters, centered on their own
@@ -227,6 +229,12 @@ var camera: Camera3D
 var yaw := 0.0
 var pitch := deg_to_rad(-25)
 
+# Pinch-to-zoom tracking: just enough per-finger position bookkeeping to
+# tell "one finger" (look) apart from "two fingers" (pinch) — the look
+# itself still uses the finger's own relative motion, same as before.
+var touch_positions := {} # index -> Vector2
+var pinch_last_distance := -1.0
+
 
 func _ready() -> void:
 	_build_environment()
@@ -393,13 +401,39 @@ func _input(event: InputEvent) -> void:
 		_apply_look(event.relative, MOUSE_SENSITIVITY)
 		return
 
-	# Phone look: the exact same relative-motion math as the mouse above,
-	# just driven by a finger dragging across the screen instead of the
-	# mouse moving. No joystick, no manual per-finger position tracking —
-	# InputEventScreenDrag already carries its own "relative" delta, same
-	# as InputEventMouseMotion does.
-	if event is InputEventScreenDrag:
-		_apply_look(event.relative, TOUCH_LOOK_SENSITIVITY)
+	# Desktop zoom: scroll wheel moves the camera forward/back.
+	if event is InputEventMouseButton and event.pressed:
+		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
+			_dolly(SCROLL_ZOOM_STEP)
+		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			_dolly(-SCROLL_ZOOM_STEP)
+
+	if event is InputEventScreenTouch:
+		if event.pressed:
+			touch_positions[event.index] = event.position
+			if touch_positions.size() == 2:
+				pinch_last_distance = _pinch_distance()
+		else:
+			touch_positions.erase(event.index)
+			pinch_last_distance = -1.0
+
+	# Phone: one finger looks around (same relative-motion math as the
+	# mouse above, just driven by a finger drag), two fingers pinch to
+	# zoom the camera forward/back.
+	elif event is InputEventScreenDrag:
+		touch_positions[event.index] = event.position
+		if touch_positions.size() >= 2:
+			var distance := _pinch_distance()
+			if pinch_last_distance > 0:
+				_dolly((distance - pinch_last_distance) * ZOOM_SENSITIVITY)
+			pinch_last_distance = distance
+		else:
+			_apply_look(event.relative, TOUCH_LOOK_SENSITIVITY)
+
+
+func _pinch_distance() -> float:
+	var positions := touch_positions.values()
+	return positions[0].distance_to(positions[1])
 
 
 func _apply_look(relative: Vector2, sensitivity: float) -> void:
@@ -408,6 +442,10 @@ func _apply_look(relative: Vector2, sensitivity: float) -> void:
 	pitch = clamp(pitch, -PITCH_LIMIT, PITCH_LIMIT)
 	camera.rotation.y = yaw
 	camera.rotation.x = pitch
+
+
+func _dolly(amount: float) -> void:
+	camera.global_position -= camera.global_transform.basis.z * amount
 
 
 func _process(delta: float) -> void:
