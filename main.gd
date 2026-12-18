@@ -233,12 +233,14 @@ var pitch := deg_to_rad(-25)
 
 var joystick_base: Panel
 var joystick_knob: Panel
-var joystick_touch_index := -1
 var joystick_origin := Vector2.ZERO
 var joystick_vector := Vector2.ZERO # x: right, y: screen-down, each -1..1
 
-var look_touch_index := -1
-var look_last_pos := Vector2.ZERO
+# One entry per active finger (or the mouse, under MOUSE_POINTER_INDEX):
+# index -> {"role": "joystick" or "look", "last": Vector2}. A single shared
+# table like this is simpler to reason about than separate joystick/look
+# index variables, and harder to get into a stuck or contradictory state.
+var touches := {}
 var real_touch_seen := false
 
 
@@ -443,74 +445,87 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventScreenTouch:
 		real_touch_seen = true
 		if event.pressed:
-			_start_pointer(event.position, event.index)
+			_touch_began(event.index, event.position)
 		else:
-			_end_pointer(event.index)
+			_touch_ended(event.index)
 	elif event is InputEventScreenDrag:
 		real_touch_seen = true
-		_drag_pointer(event.position, event.index)
+		_touch_moved(event.index, event.position)
 
 	elif not real_touch_seen and Input.get_mouse_mode() != Input.MOUSE_MODE_CAPTURED:
 		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 			if event.pressed:
-				_start_pointer(event.position, MOUSE_POINTER_INDEX)
+				_touch_began(MOUSE_POINTER_INDEX, event.position)
 			else:
-				_end_pointer(MOUSE_POINTER_INDEX)
+				_touch_ended(MOUSE_POINTER_INDEX)
 		elif event is InputEventMouseMotion:
-			if joystick_touch_index == MOUSE_POINTER_INDEX or look_touch_index == MOUSE_POINTER_INDEX:
-				_drag_pointer(event.position, MOUSE_POINTER_INDEX)
+			if touches.has(MOUSE_POINTER_INDEX):
+				_touch_moved(MOUSE_POINTER_INDEX, event.position)
 
 
-func _start_pointer(pos: Vector2, index: int) -> void:
+func _has_role(role: String) -> bool:
+	for t in touches.values():
+		if t.role == role:
+			return true
+	return false
+
+
+func _touch_began(index: int, pos: Vector2) -> void:
 	var size := get_viewport().get_visible_rect().size
 	# The whole bottom-left quarter of the screen is the joystick's zone —
 	# touch anywhere in it to summon the joystick at that exact spot.
 	# Everywhere else (the whole right half, and the top-left) is look/pan.
-	var in_joystick_zone := pos.x < size.x * 0.5 and pos.y > size.y * 0.5
-	if joystick_touch_index == -1 and in_joystick_zone:
-		joystick_touch_index = index
+	var wants_joystick := pos.x < size.x * 0.5 and pos.y > size.y * 0.5
+	var role := "joystick" if (wants_joystick and not _has_role("joystick")) else "look"
+	if role == "look" and _has_role("look"):
+		return # already tracking a look finger; ignore extra touches
+
+	touches[index] = {"role": role, "last": pos}
+
+	if role == "joystick":
 		joystick_origin = pos
 		joystick_vector = Vector2.ZERO
 		joystick_base.visible = true
 		joystick_base.position = joystick_origin - Vector2(JOYSTICK_RADIUS, JOYSTICK_RADIUS)
 		joystick_knob.visible = true
 		joystick_knob.position = joystick_origin - Vector2(JOYSTICK_KNOB_RADIUS, JOYSTICK_KNOB_RADIUS)
-	elif look_touch_index == -1:
-		look_touch_index = index
-		look_last_pos = pos
 
 
-func _end_pointer(index: int) -> void:
-	if index == joystick_touch_index:
-		joystick_touch_index = -1
+func _touch_ended(index: int) -> void:
+	if not touches.has(index):
+		return
+	var role: String = touches[index].role
+	touches.erase(index)
+	if role == "joystick":
 		joystick_vector = Vector2.ZERO
 		joystick_base.visible = false
 		joystick_knob.visible = false
-	elif index == look_touch_index:
-		look_touch_index = -1
 
 
-func _drag_pointer(pos: Vector2, index: int) -> void:
-	if index == joystick_touch_index:
+func _touch_moved(index: int, pos: Vector2) -> void:
+	if not touches.has(index):
+		# A drag arrived for a finger whose touch-down event never reached
+		# us (happens with flaky mobile browser touch delivery). Track it
+		# now as a look finger instead of silently dropping it.
+		if _has_role("look"):
+			return
+		touches[index] = {"role": "look", "last": pos}
+		return
+
+	var t: Dictionary = touches[index]
+	if t.role == "joystick":
 		var offset: Vector2 = pos - joystick_origin
 		var clamped := offset.limit_length(JOYSTICK_RADIUS)
 		joystick_knob.position = joystick_origin + clamped - Vector2(JOYSTICK_KNOB_RADIUS, JOYSTICK_KNOB_RADIUS)
 		joystick_vector = clamped / JOYSTICK_RADIUS
-	elif index == look_touch_index:
-		var delta: Vector2 = pos - look_last_pos
-		look_last_pos = pos
+	else:
+		var delta: Vector2 = pos - t.last
+		touches[index].last = pos
 		yaw -= delta.x * TOUCH_LOOK_SENSITIVITY
 		pitch -= delta.y * TOUCH_LOOK_SENSITIVITY
 		pitch = clamp(pitch, -PITCH_LIMIT, PITCH_LIMIT)
 		camera.rotation.y = yaw
 		camera.rotation.x = pitch
-	elif look_touch_index == -1:
-		# Defensive: a drag arrived for a finger whose initial touch-down
-		# event never reached us (can happen with flaky mobile browser
-		# touch delivery). Start tracking it now instead of ignoring it,
-		# so look still works.
-		look_touch_index = index
-		look_last_pos = pos
 
 
 func _process(delta: float) -> void:
@@ -526,7 +541,7 @@ func _process(delta: float) -> void:
 		right += 1.0
 	if Input.is_key_pressed(KEY_A):
 		right -= 1.0
-	if joystick_touch_index != -1:
+	if _has_role("joystick"):
 		right += joystick_vector.x
 		forward += -joystick_vector.y # screen-up is forward
 
