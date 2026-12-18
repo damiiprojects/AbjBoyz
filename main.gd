@@ -231,8 +231,7 @@ var camera: Camera3D
 var yaw := 0.0
 var pitch := deg_to_rad(-25)
 
-var joystick_base: Panel
-var joystick_knob: Panel
+var joystick_visual: Node2D
 var joystick_origin := Vector2.ZERO
 var joystick_vector := Vector2.ZERO # x: right, y: screen-down, each -1..1
 
@@ -403,27 +402,22 @@ func _build_touch_ui() -> void:
 	canvas.layer = 10
 	add_child(canvas)
 
-	joystick_base = Panel.new()
-	joystick_base.name = "JoystickBase"
-	joystick_base.size = Vector2(JOYSTICK_RADIUS * 2, JOYSTICK_RADIUS * 2)
-	joystick_base.visible = false
-	joystick_base.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var base_style := StyleBoxFlat.new()
-	base_style.bg_color = Color(1, 1, 1, 0.15)
-	base_style.set_corner_radius_all(int(JOYSTICK_RADIUS))
-	joystick_base.add_theme_stylebox_override("panel", base_style)
-	canvas.add_child(joystick_base)
+	# A plain Node2D that only draws two circles — not a Control, so it has
+	# no connection to Godot's GUI/mouse_filter input system at all and
+	# cannot possibly intercept or block touch input, ruling that out
+	# entirely as a cause of broken look-panning.
+	joystick_visual = Node2D.new()
+	joystick_visual.name = "JoystickVisual"
+	canvas.add_child(joystick_visual)
+	joystick_visual.draw.connect(_draw_joystick)
 
-	joystick_knob = Panel.new()
-	joystick_knob.name = "JoystickKnob"
-	joystick_knob.size = Vector2(JOYSTICK_KNOB_RADIUS * 2, JOYSTICK_KNOB_RADIUS * 2)
-	joystick_knob.visible = false
-	joystick_knob.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var knob_style := StyleBoxFlat.new()
-	knob_style.bg_color = Color(1, 1, 1, 0.35)
-	knob_style.set_corner_radius_all(int(JOYSTICK_KNOB_RADIUS))
-	joystick_knob.add_theme_stylebox_override("panel", knob_style)
-	canvas.add_child(joystick_knob)
+
+func _draw_joystick() -> void:
+	if not _has_role("joystick"):
+		return
+	joystick_visual.draw_circle(joystick_origin, JOYSTICK_RADIUS, Color(1, 1, 1, 0.15))
+	var knob_pos := joystick_origin + joystick_vector * JOYSTICK_RADIUS
+	joystick_visual.draw_circle(knob_pos, JOYSTICK_KNOB_RADIUS, Color(1, 1, 1, 0.35))
 
 
 func _input(event: InputEvent) -> void:
@@ -485,10 +479,7 @@ func _touch_began(index: int, pos: Vector2) -> void:
 	if role == "joystick":
 		joystick_origin = pos
 		joystick_vector = Vector2.ZERO
-		joystick_base.visible = true
-		joystick_base.position = joystick_origin - Vector2(JOYSTICK_RADIUS, JOYSTICK_RADIUS)
-		joystick_knob.visible = true
-		joystick_knob.position = joystick_origin - Vector2(JOYSTICK_KNOB_RADIUS, JOYSTICK_KNOB_RADIUS)
+		joystick_visual.queue_redraw()
 
 
 func _touch_ended(index: int) -> void:
@@ -498,8 +489,7 @@ func _touch_ended(index: int) -> void:
 	touches.erase(index)
 	if role == "joystick":
 		joystick_vector = Vector2.ZERO
-		joystick_base.visible = false
-		joystick_knob.visible = false
+		joystick_visual.queue_redraw()
 
 
 func _touch_moved(index: int, pos: Vector2) -> void:
@@ -516,8 +506,8 @@ func _touch_moved(index: int, pos: Vector2) -> void:
 	if t.role == "joystick":
 		var offset: Vector2 = pos - joystick_origin
 		var clamped := offset.limit_length(JOYSTICK_RADIUS)
-		joystick_knob.position = joystick_origin + clamped - Vector2(JOYSTICK_KNOB_RADIUS, JOYSTICK_KNOB_RADIUS)
 		joystick_vector = clamped / JOYSTICK_RADIUS
+		joystick_visual.queue_redraw()
 	else:
 		var delta: Vector2 = pos - t.last
 		touches[index].last = pos
