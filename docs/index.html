@@ -92,7 +92,7 @@ body {
 		</style>
 		<link id="-gd-engine-icon" rel="icon" type="image/png" href="index.icon.png" />
 <link rel="apple-touch-icon" href="index.apple-touch-icon.png"/>
-<style>#status{background-color:#13131a!important}#status::before{content:"AbjBoyz";position:absolute;top:38%;left:0;right:0;text-align:center;font-family:Arial,Helvetica,sans-serif;font-weight:700;font-size:2.6rem;letter-spacing:.12em;color:#7ed321;text-shadow:0 0 22px rgba(126,211,33,.6);animation:abj-pulse 1.6s ease-in-out infinite;pointer-events:none}@keyframes abj-pulse{0%,100%{opacity:.55;transform:translateY(0)}50%{opacity:1;transform:translateY(-6px)}}#status::after{content:"";position:absolute;top:56%;left:50%;width:180px;height:6px;margin-left:-90px;background:repeating-linear-gradient(90deg,#7ed321 0 18px,transparent 18px 32px);border-radius:3px;animation:abj-road .9s linear infinite;pointer-events:none}@keyframes abj-road{from{background-position-x:0}to{background-position-x:50px}}#status-progress{accent-color:#7ed321;margin-top:4rem}</style>
+<style>#status{background-color:#13131a!important}#status-splash{display:none!important}#status::before{content:"AbjBoyz";position:absolute;top:38%;left:0;right:0;text-align:center;font-family:Arial,Helvetica,sans-serif;font-weight:700;font-size:2.6rem;letter-spacing:.12em;color:#7ed321;text-shadow:0 0 22px rgba(126,211,33,.6);animation:abj-pulse 1.6s ease-in-out infinite;pointer-events:none}@keyframes abj-pulse{0%,100%{opacity:.55;transform:translateY(0)}50%{opacity:1;transform:translateY(-6px)}}#status::after{content:"";position:absolute;top:56%;left:50%;width:180px;height:6px;margin-left:-90px;background:repeating-linear-gradient(90deg,#7ed321 0 18px,transparent 18px 32px);border-radius:3px;animation:abj-road .9s linear infinite;pointer-events:none}@keyframes abj-road{from{background-position-x:0}to{background-position-x:50px}}#status-progress{accent-color:#7ed321;margin-top:4rem}</style>
 	</head>
 	<body>
 		<canvas id="canvas">
@@ -104,14 +104,14 @@ body {
 		</noscript>
 
 		<div id="status">
-			<img id="status-splash" class="show-image--true fullsize--true use-filter--true" src="index.png" alt="">
+			<img id="status-splash" class="show-image--false fullsize--true use-filter--false" src="index.png" alt="">
 			<progress id="status-progress"></progress>
 			<div id="status-notice"></div>
 		</div>
 
 		<script src="index.js"></script>
 		<script>
-const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":47240,"index.wasm":37700666},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
+const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":47304,"index.wasm":37700666},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
 const GODOT_THREADS_ENABLED = false;
 const engine = new Engine(GODOT_CONFIG);
 

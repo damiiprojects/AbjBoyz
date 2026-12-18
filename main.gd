@@ -138,7 +138,7 @@ const ROAD_DATA := """
 401.0,-742.0 441.5,-767.8
 448.2,-756.1 467.3,-767.4 542.8,-809.2 564.2,-822.3 572.9,-828.4 579.2,-832.9 594.5,-845.0
 441.5,-767.8 585.1,-856.6
--430.6,-1121.8 -375.6,-1157.7
+-430.6,-1131.5 -375.6,-1157.7
 -423.7,-238.8 -523.0,-173.6
 -393.6,-1179.7 -446.6,-1145.7
 -450.5,-1155.5 -456.2,-1151.9 -587.8,-1070.0
@@ -523,13 +523,12 @@ func _process(delta: float) -> void:
 		right /= flat_len
 		forward /= flat_len
 
-	# Horizontal movement uses yaw only, not the camera's full basis — so
-	# looking up or down (pitch) never makes "forward" climb or dive; only
-	# E/Q move vertically, exactly as before.
-	var yaw_basis := Basis(Vector3.UP, yaw)
+	# Forward/strafe follow the camera's actual look direction, pitch
+	# included — looking up and pushing forward moves up, looking down
+	# moves down. E/Q still add pure vertical movement on top of that.
 	var input_dir := Vector3.ZERO
-	input_dir += yaw_basis.x * right
-	input_dir -= yaw_basis.z * forward
+	input_dir += camera.global_transform.basis.x * right
+	input_dir -= camera.global_transform.basis.z * forward
 	if Input.is_key_pressed(KEY_E):
 		input_dir += Vector3.UP
 	if Input.is_key_pressed(KEY_Q):

@@ -13,6 +13,8 @@ config_version=5
 config/name="AbjBoyz"
 run/main_scene="uid://d3stgn5jxb80m"
 config/features=PackedStringArray("4.6", "GL Compatibility")
+boot_splash/show_image=false
+boot_splash/use_filter=false
 config/icon="res://icon.svg"
 
 [physics]
