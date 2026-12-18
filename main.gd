@@ -13,6 +13,8 @@ const TOUCH_LOOK_SENSITIVITY := 0.0015
 const PITCH_LIMIT := deg_to_rad(89)
 const ZOOM_SENSITIVITY := 0.3
 const SCROLL_ZOOM_STEP := 2.0
+const JOYSTICK_RADIUS := 80.0
+const JOYSTICK_KNOB_RADIUS := 32.0
 
 # Real road centerlines for Abuja's Central Area (major roads), taken from
 # OpenStreetMap and converted to local meters, centered on their own
@@ -232,8 +234,15 @@ var pitch := deg_to_rad(-25)
 # Pinch-to-zoom tracking: just enough per-finger position bookkeeping to
 # tell "one finger" (look) apart from "two fingers" (pinch) — the look
 # itself still uses the finger's own relative motion, same as before.
+# The joystick finger is tracked completely separately and never enters
+# this dictionary, so it can never be mistaken for a look or pinch finger.
 var touch_positions := {} # index -> Vector2
 var pinch_last_distance := -1.0
+
+var joystick_visual: Node2D
+var joystick_index := -1
+var joystick_origin := Vector2.ZERO
+var joystick_vector := Vector2.ZERO # x: right, y: screen-down, each -1..1
 
 
 func _ready() -> void:
@@ -242,6 +251,7 @@ func _ready() -> void:
 	_build_roads()
 	_build_light()
 	_build_camera()
+	_build_touch_ui()
 	if not DisplayServer.is_touchscreen_available():
 		Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED)
 
@@ -410,30 +420,71 @@ func _input(event: InputEvent) -> void:
 
 	if event is InputEventScreenTouch:
 		if event.pressed:
-			touch_positions[event.index] = event.position
-			if touch_positions.size() == 2:
-				pinch_last_distance = _pinch_distance()
+			var size := get_viewport().get_visible_rect().size
+			var in_joystick_zone: bool = event.position.x < size.x * 0.5 and event.position.y > size.y * 0.5
+			if joystick_index == -1 and in_joystick_zone:
+				# This finger becomes the joystick and is kept out of
+				# touch_positions entirely, so look/pinch never sees it.
+				joystick_index = event.index
+				joystick_origin = event.position
+				joystick_vector = Vector2.ZERO
+				joystick_visual.queue_redraw()
+			else:
+				touch_positions[event.index] = event.position
+				if touch_positions.size() == 2:
+					pinch_last_distance = _pinch_distance()
+		elif event.index == joystick_index:
+			joystick_index = -1
+			joystick_vector = Vector2.ZERO
+			joystick_visual.queue_redraw()
 		else:
 			touch_positions.erase(event.index)
 			pinch_last_distance = -1.0
 
-	# Phone: one finger looks around (same relative-motion math as the
-	# mouse above, just driven by a finger drag), two fingers pinch to
-	# zoom the camera forward/back.
+	# Phone: the joystick finger (bottom-left quarter) moves the camera,
+	# any other single finger looks around (same relative-motion math as
+	# the mouse above, just driven by a finger drag), and two other
+	# fingers together pinch to zoom the camera forward/back.
 	elif event is InputEventScreenDrag:
-		touch_positions[event.index] = event.position
-		if touch_positions.size() >= 2:
-			var distance := _pinch_distance()
-			if pinch_last_distance > 0:
-				_dolly((distance - pinch_last_distance) * ZOOM_SENSITIVITY)
-			pinch_last_distance = distance
+		if event.index == joystick_index:
+			var offset: Vector2 = event.position - joystick_origin
+			var clamped := offset.limit_length(JOYSTICK_RADIUS)
+			joystick_vector = clamped / JOYSTICK_RADIUS
+			joystick_visual.queue_redraw()
 		else:
-			_apply_look(event.relative, TOUCH_LOOK_SENSITIVITY)
+			touch_positions[event.index] = event.position
+			if touch_positions.size() >= 2:
+				var distance := _pinch_distance()
+				if pinch_last_distance > 0:
+					_dolly((distance - pinch_last_distance) * ZOOM_SENSITIVITY)
+				pinch_last_distance = distance
+			else:
+				_apply_look(event.relative, TOUCH_LOOK_SENSITIVITY)
 
 
 func _pinch_distance() -> float:
 	var positions := touch_positions.values()
 	return positions[0].distance_to(positions[1])
+
+
+func _build_touch_ui() -> void:
+	var canvas := CanvasLayer.new()
+	canvas.name = "TouchUI"
+	canvas.layer = 10
+	add_child(canvas)
+
+	joystick_visual = Node2D.new()
+	joystick_visual.name = "JoystickVisual"
+	canvas.add_child(joystick_visual)
+	joystick_visual.draw.connect(_draw_joystick)
+
+
+func _draw_joystick() -> void:
+	if joystick_index == -1:
+		return
+	joystick_visual.draw_circle(joystick_origin, JOYSTICK_RADIUS, Color(1, 1, 1, 0.15))
+	var knob_pos := joystick_origin + joystick_vector * JOYSTICK_RADIUS
+	joystick_visual.draw_circle(knob_pos, JOYSTICK_KNOB_RADIUS, Color(1, 1, 1, 0.35))
 
 
 func _apply_look(relative: Vector2, sensitivity: float) -> void:
@@ -461,6 +512,9 @@ func _process(delta: float) -> void:
 		right += 1.0
 	if Input.is_key_pressed(KEY_A):
 		right -= 1.0
+	if joystick_index != -1:
+		right += joystick_vector.x
+		forward += -joystick_vector.y # screen-up is forward
 
 	var flat_len := Vector2(right, forward).length()
 	if flat_len > 1.0:
