@@ -13,20 +13,18 @@ const PITCH_LIMIT := deg_to_rad(89)
 
 const JOYSTICK_RADIUS := 80.0
 const JOYSTICK_KNOB_RADIUS := 32.0
+const MOUSE_POINTER_INDEX := -100 # stand-in "touch index" for a left-click drag
 
 var camera: Camera3D
 var yaw := 0.0
 var pitch := deg_to_rad(-25)
-var is_touch_device := false
 
-# Floating joystick (left half of the screen): appears at the touch point.
 var joystick_base: Panel
 var joystick_knob: Panel
 var joystick_touch_index := -1
 var joystick_origin := Vector2.ZERO
 var joystick_vector := Vector2.ZERO # x: right, y: screen-down, each -1..1
 
-# Look-drag (right half of the screen).
 var look_touch_index := -1
 var look_last_pos := Vector2.ZERO
 
@@ -37,8 +35,7 @@ func _ready() -> void:
 	_build_light()
 	_build_camera()
 	_build_touch_ui()
-	is_touch_device = DisplayServer.is_touchscreen_available()
-	if not is_touch_device:
+	if not DisplayServer.is_touchscreen_available():
 		Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED)
 
 
@@ -134,53 +131,74 @@ func _input(event: InputEvent) -> void:
 			Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 		else:
 			Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED)
+		return
 
+	# Desktop FPS-style look, only while the mouse is captured.
 	if event is InputEventMouseMotion and Input.get_mouse_mode() == Input.MOUSE_MODE_CAPTURED:
 		yaw -= event.relative.x * MOUSE_SENSITIVITY
 		pitch -= event.relative.y * MOUSE_SENSITIVITY
 		pitch = clamp(pitch, -PITCH_LIMIT, PITCH_LIMIT)
 		camera.rotation.y = yaw
 		camera.rotation.x = pitch
+		return
 
+	# Real touch events, when the platform actually sends them.
 	if event is InputEventScreenTouch:
-		_on_touch(event)
+		if event.pressed:
+			_start_pointer(event.position, event.index)
+		else:
+			_end_pointer(event.index)
 	elif event is InputEventScreenDrag:
-		_on_drag(event)
+		_drag_pointer(event.position, event.index)
+
+	# Fallback: many mobile browsers report touch as left-click-drag instead
+	# of real touch events — handle that the same way, whenever the mouse
+	# isn't captured (i.e. we're not doing desktop FPS-look).
+	elif Input.get_mouse_mode() != Input.MOUSE_MODE_CAPTURED:
+		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+			if event.pressed:
+				_start_pointer(event.position, MOUSE_POINTER_INDEX)
+			else:
+				_end_pointer(MOUSE_POINTER_INDEX)
+		elif event is InputEventMouseMotion:
+			if joystick_touch_index == MOUSE_POINTER_INDEX or look_touch_index == MOUSE_POINTER_INDEX:
+				_drag_pointer(event.position, MOUSE_POINTER_INDEX)
 
 
-func _on_touch(event: InputEventScreenTouch) -> void:
+func _start_pointer(pos: Vector2, index: int) -> void:
 	var screen_width := get_viewport().get_visible_rect().size.x
-	if event.pressed:
-		if event.position.x < screen_width * 0.5 and joystick_touch_index == -1:
-			joystick_touch_index = event.index
-			joystick_origin = event.position
-			joystick_vector = Vector2.ZERO
-			joystick_base.visible = true
-			joystick_base.position = joystick_origin - Vector2(JOYSTICK_RADIUS, JOYSTICK_RADIUS)
-			joystick_knob.visible = true
-			joystick_knob.position = joystick_origin - Vector2(JOYSTICK_KNOB_RADIUS, JOYSTICK_KNOB_RADIUS)
-		elif look_touch_index == -1:
-			look_touch_index = event.index
-			look_last_pos = event.position
-	else:
-		if event.index == joystick_touch_index:
-			joystick_touch_index = -1
-			joystick_vector = Vector2.ZERO
-			joystick_base.visible = false
-			joystick_knob.visible = false
-		elif event.index == look_touch_index:
-			look_touch_index = -1
+	if pos.x < screen_width * 0.5 and joystick_touch_index == -1:
+		joystick_touch_index = index
+		joystick_origin = pos
+		joystick_vector = Vector2.ZERO
+		joystick_base.visible = true
+		joystick_base.position = joystick_origin - Vector2(JOYSTICK_RADIUS, JOYSTICK_RADIUS)
+		joystick_knob.visible = true
+		joystick_knob.position = joystick_origin - Vector2(JOYSTICK_KNOB_RADIUS, JOYSTICK_KNOB_RADIUS)
+	elif look_touch_index == -1:
+		look_touch_index = index
+		look_last_pos = pos
 
 
-func _on_drag(event: InputEventScreenDrag) -> void:
-	if event.index == joystick_touch_index:
-		var offset: Vector2 = event.position - joystick_origin
+func _end_pointer(index: int) -> void:
+	if index == joystick_touch_index:
+		joystick_touch_index = -1
+		joystick_vector = Vector2.ZERO
+		joystick_base.visible = false
+		joystick_knob.visible = false
+	elif index == look_touch_index:
+		look_touch_index = -1
+
+
+func _drag_pointer(pos: Vector2, index: int) -> void:
+	if index == joystick_touch_index:
+		var offset: Vector2 = pos - joystick_origin
 		var clamped := offset.limit_length(JOYSTICK_RADIUS)
 		joystick_knob.position = joystick_origin + clamped - Vector2(JOYSTICK_KNOB_RADIUS, JOYSTICK_KNOB_RADIUS)
 		joystick_vector = clamped / JOYSTICK_RADIUS
-	elif event.index == look_touch_index:
-		var delta: Vector2 = event.position - look_last_pos
-		look_last_pos = event.position
+	elif index == look_touch_index:
+		var delta: Vector2 = pos - look_last_pos
+		look_last_pos = pos
 		yaw -= delta.x * TOUCH_LOOK_SENSITIVITY
 		pitch -= delta.y * TOUCH_LOOK_SENSITIVITY
 		pitch = clamp(pitch, -PITCH_LIMIT, PITCH_LIMIT)
