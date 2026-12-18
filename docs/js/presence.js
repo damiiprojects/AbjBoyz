@@ -10,10 +10,11 @@ const SUPABASE_ANON_KEY = 'sb_publishable_fk2PJDaZcWw8Z-x0EX-y4g_00xjb8C7';
 
 let presenceChannel = null;
 
-// No avatar-movement system exists yet, so everyone spawns near the map
-// center with a small, stable-per-player offset (hashed from their id) so
-// multiple players don't sit exactly on top of each other. Once real
-// movement is added, this becomes the player's actual live position.
+// Everyone spawns near the map center with a small, stable-per-player
+// offset (hashed from their id) so multiple players don't sit exactly on
+// top of each other. map.js reads window.abjSpawnPosition (if present,
+// before it sets up the player) to start there; from then on real
+// movement (via window.abjUpdateMyPosition) is the player's live position.
 function spawnJitterFor(playerId) {
   const hash = String(playerId).split('').reduce((a, c) => a + c.charCodeAt(0), 0);
   const angle = (hash % 360) * (Math.PI / 180);
@@ -37,6 +38,8 @@ function initPresence(player) {
   });
 
   const jitter = spawnJitterFor(player.id);
+  window.abjSpawnPosition = { x: jitter.dx, z: jitter.dy };
+  const label = player.godfather_label || player.godfather_path;
 
   presenceChannel
     .on('presence', { event: 'sync' }, () => {
@@ -52,17 +55,19 @@ function initPresence(player) {
     })
     .subscribe(async (status) => {
       if (status === 'SUBSCRIBED') {
-        await presenceChannel.track({
-          label: player.godfather_label || player.godfather_path,
-          dx: jitter.dx,
-          dy: jitter.dy,
-        });
+        await presenceChannel.track({ label, dx: jitter.dx, dy: jitter.dy });
       }
     });
 
   window.addEventListener('beforeunload', () => {
     if (presenceChannel) presenceChannel.untrack();
   });
+
+  // Called by map.js (throttled) whenever the local player actually moves.
+  window.abjUpdateMyPosition = (x, z) => {
+    if (!presenceChannel) return;
+    presenceChannel.track({ label, dx: x, dy: z });
+  };
 }
 
 window.initPresence = initPresence;

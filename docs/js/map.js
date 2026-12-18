@@ -1,7 +1,8 @@
 // Abj Boyz map — real 3D (Three.js). Everything placed here uses plain
 // world meters: X = east/west, Z = north/south (the ground plane), Y = up.
-// The camera's own fixed orientation (45° yaw, ~26.565° elevation) does the
-// "isometric" skewing for us.
+// The camera is attached to the player: fixed elevation (~26.565°, the
+// "isometric" tilt), but the yaw orbits freely 360° around them on drag/
+// swipe, and zoom is clamped so it can't pull back past ZOOM_MIN.
 //
 // City model: real OpenStreetMap data for Abuja's Central Area, converted
 // to a textured 3D model (roads, junctions, buildings, terrain) by
@@ -26,15 +27,28 @@ const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x7ED321);
 
 const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -2000, 4000);
-const camDir = new THREE.Vector3(
-  Math.cos(ISO_ELEVATION) * Math.cos(Math.PI / 4),
-  Math.sin(ISO_ELEVATION),
-  Math.cos(ISO_ELEVATION) * Math.sin(Math.PI / 4)
-).normalize();
 const CAMERA_DISTANCE = 1000;
 
-const view = { targetX: 0, targetZ: 0, scale: 1 };
+// The camera is always attached to the player: it orbits freely (360°)
+// around them at a fixed elevation, and can't be zoomed out past ZOOM_MIN —
+// zooming in further (up to ZOOM_MAX) is still fine.
+const ZOOM_MIN = 0.85;
+const ZOOM_MAX = 2.6;
+// presence.js (if it ran first) leaves a per-player spawn offset here so
+// multiple players don't all start on top of each other.
+const spawn = window.abjSpawnPosition || { x: 0, z: 0 };
+const player = { x: spawn.x, z: spawn.z };
+let camYaw = Math.PI / 4; // starting angle matches the old fixed isometric look
+const view = { scale: 1.2 };
 let topDownDebug = false; // debug-only: true bird's-eye view, for review screenshots
+
+function currentCamDir() {
+  return new THREE.Vector3(
+    Math.cos(ISO_ELEVATION) * Math.cos(camYaw),
+    Math.sin(ISO_ELEVATION),
+    Math.cos(ISO_ELEVATION) * Math.sin(camYaw)
+  ).normalize();
+}
 
 function updateCamera() {
   const w = container.clientWidth, h = container.clientHeight;
@@ -46,16 +60,17 @@ function updateCamera() {
   camera.bottom = -halfH;
   if (topDownDebug) {
     camera.up.set(0, 0, -1);
-    camera.position.set(view.targetX, CAMERA_DISTANCE, view.targetZ);
+    camera.position.set(player.x, CAMERA_DISTANCE, player.z);
   } else {
     camera.up.set(0, 1, 0);
+    const dir = currentCamDir();
     camera.position.set(
-      view.targetX + camDir.x * CAMERA_DISTANCE,
-      camDir.y * CAMERA_DISTANCE,
-      view.targetZ + camDir.z * CAMERA_DISTANCE
+      player.x + dir.x * CAMERA_DISTANCE,
+      dir.y * CAMERA_DISTANCE,
+      player.z + dir.z * CAMERA_DISTANCE
     );
   }
-  camera.lookAt(view.targetX, 0, view.targetZ);
+  camera.lookAt(player.x, 0, player.z);
   camera.updateProjectionMatrix();
 }
 
@@ -101,6 +116,7 @@ playerDot.position.y = 3.2;
 playerDot.castShadow = true;
 playerGroup.add(playerRing, playerDot);
 scene.add(playerGroup);
+playerGroup.position.set(player.x, 0, player.z);
 
 // ---- Remote players: small marker meshes + HTML labels projected to screen ----
 const remoteMarkers = new Map(); // id -> { group, labelEl }
@@ -218,53 +234,53 @@ new GLTFLoader().load(
 const landmarksGroup = new THREE.Group();
 scene.add(landmarksGroup);
 
-// ---- Render loop (on-demand) ----
-let renderQueued = false;
+// ---- Render loop (continuous — movement needs a frame every tick) ----
 function render() {
   updateCamera();
   syncRemotePlayers();
   renderer.render(scene, camera);
   updateRemoteLabels();
 }
-function requestRender() {
-  if (renderQueued) return;
-  renderQueued = true;
-  requestAnimationFrame(() => { render(); renderQueued = false; });
-}
+// Kept for presence.js, which calls this after remote players change; the
+// loop below already redraws every frame, so there's nothing more to do.
+function requestRender() {}
 window.abjRequestRender = requestRender;
-window.abjSetView = (x, z, scale) => { view.targetX = x; view.targetZ = z; if (scale) view.scale = scale; requestRender(); };
-window.abjSetTopDown = (on) => { topDownDebug = !!on; requestRender(); };
+window.abjSetTopDown = (on) => { topDownDebug = !!on; };
+// Debug-only (review screenshots): jump the player/camera to a spot and
+// zoom level. In top-down debug mode the normal play zoom limits don't
+// apply, so a reviewer can still pull back for a wide shot.
+window.abjSetView = (x, z, scale) => {
+  player.x = x;
+  player.z = z;
+  if (scale) view.scale = topDownDebug ? scale : Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, scale));
+};
 
 function resize() {
   const w = container.clientWidth, h = container.clientHeight;
   renderer.setSize(w, h);
-  requestRender();
 }
 window.addEventListener('resize', resize);
 
-// ---- Pan + zoom (pointer events unify mouse and touch) ----
-let dragging = false, lastX = 0, lastY = 0;
+// ---- Camera orbit (drag/swipe) + zoom (wheel/pinch) ----
+const ORBIT_SPEED = 0.006; // radians per pixel dragged
+let orbiting = false, lastX = 0, lastY = 0;
 const pointers = new Map();
 let pinchStartDist = null, pinchStartScale = 1;
 const canvas = renderer.domElement;
 canvas.style.touchAction = 'none';
 
-function panByScreenPixels(dxPx, dyPx) {
-  const worldPerPixel = 1 / (PX_PER_METER * view.scale);
-  const right = new THREE.Vector3(Math.sin(Math.PI / 4), 0, -Math.cos(Math.PI / 4));
-  const forwardGround = new THREE.Vector3(-Math.cos(Math.PI / 4), 0, -Math.sin(Math.PI / 4));
-  view.targetX += (-dxPx * right.x + dyPx * forwardGround.x) * worldPerPixel;
-  view.targetZ += (-dxPx * right.z + dyPx * forwardGround.z) * worldPerPixel;
+function clampZoom(s) {
+  return Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, s));
 }
 
 canvas.addEventListener('pointerdown', (e) => {
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (pointers.size === 1) {
-    dragging = true;
+    orbiting = true;
     lastX = e.clientX;
     lastY = e.clientY;
   } else if (pointers.size === 2) {
-    dragging = false;
+    orbiting = false;
     const pts = [...pointers.values()];
     pinchStartDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
     pinchStartScale = view.scale;
@@ -278,28 +294,138 @@ canvas.addEventListener('pointermove', (e) => {
   if (pointers.size === 2) {
     const pts = [...pointers.values()];
     const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
-    if (pinchStartDist) view.scale = Math.max(0.4, Math.min(4, pinchStartScale * (dist / pinchStartDist)));
-    requestRender();
-  } else if (dragging) {
-    panByScreenPixels(e.clientX - lastX, e.clientY - lastY);
+    if (pinchStartDist) view.scale = clampZoom(pinchStartScale * (dist / pinchStartDist));
+  } else if (orbiting) {
+    camYaw += (e.clientX - lastX) * ORBIT_SPEED;
     lastX = e.clientX;
     lastY = e.clientY;
-    requestRender();
   }
 });
 function endPointer(e) {
   pointers.delete(e.pointerId);
   if (pointers.size < 2) pinchStartDist = null;
-  if (pointers.size === 0) dragging = false;
+  if (pointers.size === 0) orbiting = false;
 }
 canvas.addEventListener('pointerup', endPointer);
 canvas.addEventListener('pointercancel', endPointer);
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
   const factor = e.deltaY < 0 ? 1.08 : 0.93;
-  view.scale = Math.max(0.4, Math.min(4, view.scale * factor));
-  requestRender();
+  view.scale = clampZoom(view.scale * factor);
 }, { passive: false });
 
+// ---- Movement: WASD/arrows on desktop, an on-screen joystick on touch ----
+// Both feed the same right/forward input, relative to the camera's current
+// orbit angle (so "forward" always means "away from the camera").
+const MOVE_SPEED = 9; // m/s, roughly a brisk walking pace
+
+const heldKeys = new Set();
+const MOVE_KEYS = new Set(['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright']);
+window.addEventListener('keydown', (e) => {
+  const k = e.key.toLowerCase();
+  if (!MOVE_KEYS.has(k)) return;
+  heldKeys.add(k);
+  e.preventDefault();
+});
+window.addEventListener('keyup', (e) => {
+  heldKeys.delete(e.key.toLowerCase());
+});
+
+const joystickState = { active: false, x: 0, y: 0 }; // x: right, y: forward, each in [-1, 1]
+
+function buildJoystick() {
+  const base = document.createElement('div');
+  base.id = 'joystick-base';
+  base.style.cssText = 'position:fixed;left:28px;bottom:max(28px,env(safe-area-inset-bottom));'
+    + 'width:112px;height:112px;border-radius:50%;background:rgba(18,42,30,0.55);'
+    + 'border:2px solid rgba(243,234,211,0.35);touch-action:none;z-index:20;';
+  const knob = document.createElement('div');
+  knob.id = 'joystick-knob';
+  knob.style.cssText = 'position:absolute;left:50%;top:50%;width:48px;height:48px;'
+    + 'margin-left:-24px;margin-top:-24px;border-radius:50%;background:rgba(212,175,82,0.85);'
+    + 'box-shadow:0 2px 6px rgba(0,0,0,0.4);';
+  base.appendChild(knob);
+  document.body.appendChild(base);
+
+  const RADIUS = 56 - 12;
+  let activeId = null;
+
+  function updateFromEvent(e) {
+    const rect = base.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2, cy = rect.top + rect.height / 2;
+    const rawX = e.clientX - cx, rawY = e.clientY - cy;
+    const dist = Math.hypot(rawX, rawY);
+    const clamped = Math.min(dist, RADIUS);
+    const ang = Math.atan2(rawY, rawX);
+    const kx = Math.cos(ang) * clamped, ky = Math.sin(ang) * clamped;
+    knob.style.transform = `translate(${kx}px, ${ky}px)`;
+    joystickState.active = true;
+    joystickState.x = kx / RADIUS;
+    joystickState.y = -ky / RADIUS; // screen-up (negative y) is forward
+  }
+  function endJoystick(e) {
+    if (e.pointerId !== activeId) return;
+    activeId = null;
+    joystickState.active = false;
+    joystickState.x = 0;
+    joystickState.y = 0;
+    knob.style.transform = 'translate(0, 0)';
+  }
+  base.addEventListener('pointerdown', (e) => {
+    activeId = e.pointerId;
+    base.setPointerCapture(e.pointerId);
+    updateFromEvent(e);
+  });
+  base.addEventListener('pointermove', (e) => {
+    if (e.pointerId !== activeId) return;
+    updateFromEvent(e);
+  });
+  base.addEventListener('pointerup', endJoystick);
+  base.addEventListener('pointercancel', endJoystick);
+}
+
+const isTouchDevice = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
+if (isTouchDevice) buildJoystick();
+window.abjForceJoystick = () => { if (!document.getElementById('joystick-base')) buildJoystick(); };
+
+function movementInput() {
+  let right = 0, forward = 0;
+  if (heldKeys.has('w') || heldKeys.has('arrowup')) forward += 1;
+  if (heldKeys.has('s') || heldKeys.has('arrowdown')) forward -= 1;
+  if (heldKeys.has('d') || heldKeys.has('arrowright')) right += 1;
+  if (heldKeys.has('a') || heldKeys.has('arrowleft')) right -= 1;
+  if (joystickState.active) { right += joystickState.x; forward += joystickState.y; }
+  const len = Math.hypot(right, forward);
+  if (len > 1) { right /= len; forward /= len; }
+  return { right, forward };
+}
+
+let lastPresenceSend = 0;
+function updatePlayer(dt) {
+  const { right, forward } = movementInput();
+  if (right === 0 && forward === 0) return;
+  // Same camera-relative basis as the old screen-space pan, but driven by
+  // the orbit angle instead of a fixed 45°.
+  const rightX = Math.sin(camYaw), rightZ = -Math.cos(camYaw);
+  const fwdX = -Math.cos(camYaw), fwdZ = -Math.sin(camYaw);
+  player.x += (rightX * right + fwdX * forward) * MOVE_SPEED * dt;
+  player.z += (rightZ * right + fwdZ * forward) * MOVE_SPEED * dt;
+  playerGroup.position.set(player.x, 0, player.z);
+
+  const now = performance.now();
+  if (window.abjUpdateMyPosition && now - lastPresenceSend > 150) {
+    lastPresenceSend = now;
+    window.abjUpdateMyPosition(player.x, player.z);
+  }
+}
+
 resize();
-requestRender();
+let lastFrameT = performance.now();
+function frame(t) {
+  const dt = Math.min(0.05, (t - lastFrameT) / 1000);
+  lastFrameT = t;
+  updatePlayer(dt);
+  render();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
