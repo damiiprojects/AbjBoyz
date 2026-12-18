@@ -14,8 +14,6 @@ const PITCH_LIMIT := deg_to_rad(89)
 
 const JOYSTICK_RADIUS := 80.0
 const JOYSTICK_KNOB_RADIUS := 32.0
-const JOYSTICK_ZONE_RADIUS := JOYSTICK_RADIUS * 2.0 # invisible touch area that grabs the joystick
-const JOYSTICK_MARGIN := 140.0 # distance of the joystick's fixed anchor from the screen edges
 const MOUSE_POINTER_INDEX := -100 # stand-in "touch index" for a left-click drag
 
 # Real road centerlines for Abuja's Central Area (major roads), taken from
@@ -463,16 +461,15 @@ func _input(event: InputEvent) -> void:
 				_drag_pointer(event.position, MOUSE_POINTER_INDEX)
 
 
-func _get_joystick_anchor() -> Vector2:
-	var size := get_viewport().get_visible_rect().size
-	return Vector2(JOYSTICK_MARGIN, size.y - JOYSTICK_MARGIN)
-
-
 func _start_pointer(pos: Vector2, index: int) -> void:
-	var anchor := _get_joystick_anchor()
-	if joystick_touch_index == -1 and pos.distance_to(anchor) <= JOYSTICK_ZONE_RADIUS:
+	var size := get_viewport().get_visible_rect().size
+	# The whole bottom-left quarter of the screen is the joystick's zone —
+	# touch anywhere in it to summon the joystick at that exact spot.
+	# Everywhere else (the whole right half, and the top-left) is look/pan.
+	var in_joystick_zone := pos.x < size.x * 0.5 and pos.y > size.y * 0.5
+	if joystick_touch_index == -1 and in_joystick_zone:
 		joystick_touch_index = index
-		joystick_origin = anchor
+		joystick_origin = pos
 		joystick_vector = Vector2.ZERO
 		joystick_base.visible = true
 		joystick_base.position = joystick_origin - Vector2(JOYSTICK_RADIUS, JOYSTICK_RADIUS)
@@ -507,6 +504,13 @@ func _drag_pointer(pos: Vector2, index: int) -> void:
 		pitch = clamp(pitch, -PITCH_LIMIT, PITCH_LIMIT)
 		camera.rotation.y = yaw
 		camera.rotation.x = pitch
+	elif look_touch_index == -1:
+		# Defensive: a drag arrived for a finger whose initial touch-down
+		# event never reached us (can happen with flaky mobile browser
+		# touch delivery). Start tracking it now instead of ignoring it,
+		# so look still works.
+		look_touch_index = index
+		look_last_pos = pos
 
 
 func _process(delta: float) -> void:
