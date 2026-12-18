@@ -12,10 +12,6 @@ const MOUSE_SENSITIVITY := 0.003
 const TOUCH_LOOK_SENSITIVITY := 0.004
 const PITCH_LIMIT := deg_to_rad(89)
 
-const JOYSTICK_RADIUS := 80.0
-const JOYSTICK_KNOB_RADIUS := 32.0
-const MOUSE_POINTER_INDEX := -100 # stand-in "touch index" for a left-click drag
-
 # Real road centerlines for Abuja's Central Area (major roads), taken from
 # OpenStreetMap and converted to local meters, centered on their own
 # bounding box. This is plain text data embedded in the script — no
@@ -231,17 +227,6 @@ var camera: Camera3D
 var yaw := 0.0
 var pitch := deg_to_rad(-25)
 
-var joystick_visual: Node2D
-var joystick_origin := Vector2.ZERO
-var joystick_vector := Vector2.ZERO # x: right, y: screen-down, each -1..1
-
-# One entry per active finger (or the mouse, under MOUSE_POINTER_INDEX):
-# index -> {"role": "joystick" or "look", "last": Vector2}. A single shared
-# table like this is simpler to reason about than separate joystick/look
-# index variables, and harder to get into a stuck or contradictory state.
-var touches := {}
-var real_touch_seen := false
-
 
 func _ready() -> void:
 	_build_environment()
@@ -249,7 +234,6 @@ func _ready() -> void:
 	_build_roads()
 	_build_light()
 	_build_camera()
-	_build_touch_ui()
 	if not DisplayServer.is_touchscreen_available():
 		Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED)
 
@@ -396,30 +380,6 @@ func _build_camera() -> void:
 	camera.rotation.y = yaw
 
 
-func _build_touch_ui() -> void:
-	var canvas := CanvasLayer.new()
-	canvas.name = "TouchUI"
-	canvas.layer = 10
-	add_child(canvas)
-
-	# A plain Node2D that only draws two circles — not a Control, so it has
-	# no connection to Godot's GUI/mouse_filter input system at all and
-	# cannot possibly intercept or block touch input, ruling that out
-	# entirely as a cause of broken look-panning.
-	joystick_visual = Node2D.new()
-	joystick_visual.name = "JoystickVisual"
-	canvas.add_child(joystick_visual)
-	joystick_visual.draw.connect(_draw_joystick)
-
-
-func _draw_joystick() -> void:
-	if not _has_role("joystick"):
-		return
-	joystick_visual.draw_circle(joystick_origin, JOYSTICK_RADIUS, Color(1, 1, 1, 0.15))
-	var knob_pos := joystick_origin + joystick_vector * JOYSTICK_RADIUS
-	joystick_visual.draw_circle(knob_pos, JOYSTICK_KNOB_RADIUS, Color(1, 1, 1, 0.35))
-
-
 func _input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
 		if Input.get_mouse_mode() == Input.MOUSE_MODE_CAPTURED:
@@ -428,94 +388,26 @@ func _input(event: InputEvent) -> void:
 			Input.set_mouse_mode(Input.MOUSE_MODE_CAPTURED)
 		return
 
+	# Desktop look: mouse motion while the cursor is captured.
 	if event is InputEventMouseMotion and Input.get_mouse_mode() == Input.MOUSE_MODE_CAPTURED:
-		yaw -= event.relative.x * MOUSE_SENSITIVITY
-		pitch -= event.relative.y * MOUSE_SENSITIVITY
-		pitch = clamp(pitch, -PITCH_LIMIT, PITCH_LIMIT)
-		camera.rotation.y = yaw
-		camera.rotation.x = pitch
+		_apply_look(event.relative, MOUSE_SENSITIVITY)
 		return
 
-	if event is InputEventScreenTouch:
-		real_touch_seen = true
-		if event.pressed:
-			_touch_began(event.index, event.position)
-		else:
-			_touch_ended(event.index)
-	elif event is InputEventScreenDrag:
-		real_touch_seen = true
-		_touch_moved(event.index, event.position)
-
-	elif not real_touch_seen and Input.get_mouse_mode() != Input.MOUSE_MODE_CAPTURED:
-		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
-			if event.pressed:
-				_touch_began(MOUSE_POINTER_INDEX, event.position)
-			else:
-				_touch_ended(MOUSE_POINTER_INDEX)
-		elif event is InputEventMouseMotion:
-			if touches.has(MOUSE_POINTER_INDEX):
-				_touch_moved(MOUSE_POINTER_INDEX, event.position)
+	# Phone look: the exact same relative-motion math as the mouse above,
+	# just driven by a finger dragging across the screen instead of the
+	# mouse moving. No joystick, no manual per-finger position tracking —
+	# InputEventScreenDrag already carries its own "relative" delta, same
+	# as InputEventMouseMotion does.
+	if event is InputEventScreenDrag:
+		_apply_look(event.relative, TOUCH_LOOK_SENSITIVITY)
 
 
-func _has_role(role: String) -> bool:
-	for t in touches.values():
-		if t.role == role:
-			return true
-	return false
-
-
-func _touch_began(index: int, pos: Vector2) -> void:
-	var size := get_viewport().get_visible_rect().size
-	# The whole bottom-left quarter of the screen is the joystick's zone —
-	# touch anywhere in it to summon the joystick at that exact spot.
-	# Everywhere else (the whole right half, and the top-left) is look/pan.
-	var wants_joystick := pos.x < size.x * 0.5 and pos.y > size.y * 0.5
-	var role := "joystick" if (wants_joystick and not _has_role("joystick")) else "look"
-	if role == "look" and _has_role("look"):
-		return # already tracking a look finger; ignore extra touches
-
-	touches[index] = {"role": role, "last": pos}
-
-	if role == "joystick":
-		joystick_origin = pos
-		joystick_vector = Vector2.ZERO
-		joystick_visual.queue_redraw()
-
-
-func _touch_ended(index: int) -> void:
-	if not touches.has(index):
-		return
-	var role: String = touches[index].role
-	touches.erase(index)
-	if role == "joystick":
-		joystick_vector = Vector2.ZERO
-		joystick_visual.queue_redraw()
-
-
-func _touch_moved(index: int, pos: Vector2) -> void:
-	if not touches.has(index):
-		# A drag arrived for a finger whose touch-down event never reached
-		# us (happens with flaky mobile browser touch delivery). Track it
-		# now as a look finger instead of silently dropping it.
-		if _has_role("look"):
-			return
-		touches[index] = {"role": "look", "last": pos}
-		return
-
-	var t: Dictionary = touches[index]
-	if t.role == "joystick":
-		var offset: Vector2 = pos - joystick_origin
-		var clamped := offset.limit_length(JOYSTICK_RADIUS)
-		joystick_vector = clamped / JOYSTICK_RADIUS
-		joystick_visual.queue_redraw()
-	else:
-		var delta: Vector2 = pos - t.last
-		touches[index].last = pos
-		yaw -= delta.x * TOUCH_LOOK_SENSITIVITY
-		pitch -= delta.y * TOUCH_LOOK_SENSITIVITY
-		pitch = clamp(pitch, -PITCH_LIMIT, PITCH_LIMIT)
-		camera.rotation.y = yaw
-		camera.rotation.x = pitch
+func _apply_look(relative: Vector2, sensitivity: float) -> void:
+	yaw -= relative.x * sensitivity
+	pitch -= relative.y * sensitivity
+	pitch = clamp(pitch, -PITCH_LIMIT, PITCH_LIMIT)
+	camera.rotation.y = yaw
+	camera.rotation.x = pitch
 
 
 func _process(delta: float) -> void:
@@ -531,9 +423,6 @@ func _process(delta: float) -> void:
 		right += 1.0
 	if Input.is_key_pressed(KEY_A):
 		right -= 1.0
-	if _has_role("joystick"):
-		right += joystick_vector.x
-		forward += -joystick_vector.y # screen-up is forward
 
 	var flat_len := Vector2(right, forward).length()
 	if flat_len > 1.0:
