@@ -185,6 +185,14 @@ function handleState(ws, msg) {
   broadcast({ type: "player_state", client_id: info.client_id, x, y, z, ry, anim }, ws);
 }
 
+function handleChat(ws, msg) {
+  const info = world.get(ws);
+  if (!info) return;
+  const text = typeof msg.text === "string" ? msg.text.trim().slice(0, 200) : "";
+  if (!text) return;
+  broadcast({ type: "chat", client_id: info.client_id, username: info.profile.username, text });
+}
+
 async function persistPosition(info) {
   const { x, y, z, ry } = info.state;
   try {
@@ -219,6 +227,7 @@ const handlers = {
   get_profile: handleGetProfile,
   join: handleJoin,
   state: handleState,
+  chat: handleChat,
 };
 
 const httpServer = http.createServer((req, res) => {

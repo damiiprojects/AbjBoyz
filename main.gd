@@ -25,6 +25,10 @@ const GROUND_TILE_REPEAT := 24.0
 const ORBIT_SPEED := 0.12
 const TURNTABLE_SPEED := 0.6
 const GAME_CAM_OFFSET := Vector3(0, 12, 9.5)
+const NAMETAG_OFFSET := Vector3(0, 2.1, 0)
+const CHAT_BUBBLE_OFFSET := Vector3(0, 2.55, 0)
+const CHAT_BUBBLE_DURATION := 4.0
+const CHAT_LOG_MAX := 6
 
 enum State { MENU, USERNAME, GENDER, PREVIEW, GAME }
 
@@ -36,6 +40,9 @@ var client_id := ""
 var saved_profile: Variant = null
 var remote_players := {}
 var _state_send_accum := 0.0
+var nametags := {}
+var chat_bubbles := {}
+var chat_messages: Array = []
 
 # world nodes
 var menu_pivot: Node3D
@@ -46,6 +53,7 @@ var preview_char_root: Node3D
 var preview_char: Node3D
 var game_cam: Camera3D
 var player: CharacterBody3D
+var ui_layer: CanvasLayer
 
 # pending signup state
 var pending_username := ""
@@ -58,6 +66,9 @@ var username_panel: Control
 var gender_panel: Control
 var preview_panel: Control
 var joystick: Control
+var chat_panel: Control
+var chat_log_box: VBoxContainer
+var chat_edit: LineEdit
 
 var continue_button: Button
 var new_account_button: Button
@@ -89,6 +100,7 @@ func _ready() -> void:
 	net.player_state.connect(_on_net_player_state)
 	net.player_left.connect(_on_net_player_left)
 	net.roster_received.connect(_on_net_roster_received)
+	net.chat_received.connect(_on_net_chat_received)
 	net.ensure_connected()
 
 	await net.connection_ready
@@ -110,6 +122,7 @@ func _process(delta: float) -> void:
 				if _state_send_accum >= STATE_SEND_INTERVAL:
 					_state_send_accum = 0.0
 					net.send_state(player.global_position.x, player.global_position.y, player.global_position.z, player.rotation.y, player.anim_name)
+				_update_overhead_ui(delta)
 	_reposition_bottom_panels()
 	var vp_size := get_viewport().get_visible_rect().size
 	joystick.position = Vector2(40, vp_size.y - joystick.size.y - 40)
@@ -240,12 +253,14 @@ func _build_game_camera() -> void:
 func _build_ui() -> void:
 	var layer := CanvasLayer.new()
 	add_child(layer)
+	ui_layer = layer
 
 	_build_menu_panel(layer)
 	_build_username_panel(layer)
 	_build_gender_panel(layer)
 	_build_preview_panel(layer)
 	_build_joystick(layer)
+	_build_chat_panel(layer)
 
 
 func _anchor_bottom(c: Control) -> void:
@@ -383,6 +398,180 @@ func _build_joystick(layer: CanvasLayer) -> void:
 	joystick.size = joystick.custom_minimum_size
 
 
+func _build_chat_panel(layer: CanvasLayer) -> void:
+	chat_panel = Control.new()
+	chat_panel.position = Vector2(16, 16)
+	chat_panel.custom_minimum_size = Vector2(260, 0)
+	chat_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(chat_panel)
+
+	var vbox := VBoxContainer.new()
+	vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	chat_panel.add_child(vbox)
+
+	var log_bg := PanelContainer.new()
+	var log_sb := StyleBoxFlat.new()
+	log_sb.bg_color = Color(0, 0, 0, 0.35)
+	log_sb.set_corner_radius_all(6)
+	log_sb.content_margin_left = 8
+	log_sb.content_margin_right = 8
+	log_sb.content_margin_top = 4
+	log_sb.content_margin_bottom = 4
+	log_bg.add_theme_stylebox_override("panel", log_sb)
+	log_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vbox.add_child(log_bg)
+
+	chat_log_box = VBoxContainer.new()
+	chat_log_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	log_bg.add_child(chat_log_box)
+
+	var row := HBoxContainer.new()
+	vbox.add_child(row)
+
+	chat_edit = LineEdit.new()
+	chat_edit.placeholder_text = "Say something..."
+	chat_edit.max_length = 120
+	chat_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	chat_edit.text_submitted.connect(func(_t): _on_chat_send_pressed())
+	row.add_child(chat_edit)
+
+	var send_button := Button.new()
+	send_button.text = "Send"
+	send_button.pressed.connect(_on_chat_send_pressed)
+	row.add_child(send_button)
+
+
+func _make_nametag(username: String) -> PanelContainer:
+	var panel := PanelContainer.new()
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.15, 0.45, 0.95, 0.9)
+	sb.set_corner_radius_all(8)
+	sb.content_margin_left = 10
+	sb.content_margin_right = 10
+	sb.content_margin_top = 2
+	sb.content_margin_bottom = 2
+	panel.add_theme_stylebox_override("panel", sb)
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	var label := Label.new()
+	label.text = "@" + username
+	label.add_theme_color_override("font_color", Color(1, 1, 1))
+	label.add_theme_font_size_override("font_size", 15)
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	panel.add_child(label)
+
+	return panel
+
+
+func _make_chat_bubble(text: String) -> PanelContainer:
+	var panel := PanelContainer.new()
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(1, 1, 1, 0.92)
+	sb.set_corner_radius_all(8)
+	sb.content_margin_left = 10
+	sb.content_margin_right = 10
+	sb.content_margin_top = 4
+	sb.content_margin_bottom = 4
+	panel.add_theme_stylebox_override("panel", sb)
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	var label := Label.new()
+	label.text = text
+	label.add_theme_color_override("font_color", Color(0.1, 0.1, 0.1))
+	label.add_theme_font_size_override("font_size", 14)
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	panel.add_child(label)
+
+	return panel
+
+
+func _register_nametag(id: String, username: String, target: Node3D) -> void:
+	if nametags.has(id):
+		nametags[id]["node"].queue_free()
+	var panel := _make_nametag(username)
+	ui_layer.add_child(panel)
+	nametags[id] = {"node": panel, "target": target}
+
+
+func _position_overhead(panel: Control, world_pos: Vector3) -> void:
+	if game_cam.is_position_behind(world_pos):
+		panel.visible = false
+		return
+	panel.visible = true
+	panel.size = panel.get_combined_minimum_size()
+	var screen_pos := game_cam.unproject_position(world_pos)
+	panel.position = screen_pos - Vector2(panel.size.x / 2.0, panel.size.y)
+
+
+func _update_overhead_ui(delta: float) -> void:
+	for id in nametags.keys():
+		var info: Dictionary = nametags[id]
+		var target: Node3D = info["target"]
+		var panel: Control = info["node"]
+		if not is_instance_valid(target):
+			continue
+		_position_overhead(panel, target.global_position + NAMETAG_OFFSET)
+
+	var expired: Array = []
+	for id in chat_bubbles.keys():
+		var info: Dictionary = chat_bubbles[id]
+		var target: Node3D = info["target"]
+		var panel: Control = info["node"]
+		if not is_instance_valid(target):
+			panel.queue_free()
+			expired.append(id)
+			continue
+		info["timer"] -= delta
+		if info["timer"] <= 0.0:
+			panel.queue_free()
+			expired.append(id)
+			continue
+		_position_overhead(panel, target.global_position + CHAT_BUBBLE_OFFSET)
+	for id in expired:
+		chat_bubbles.erase(id)
+
+
+func _on_chat_send_pressed() -> void:
+	var text := chat_edit.text.strip_edges()
+	if text.is_empty():
+		return
+	net.send_chat(text)
+	chat_edit.text = ""
+
+
+func _append_chat_log(username: String, text: String) -> void:
+	var label := Label.new()
+	label.text = "@%s: %s" % [username, text]
+	label.add_theme_color_override("font_color", Color(1, 1, 1))
+	label.autowrap_mode = TextServer.AUTOWRAP_WORD
+	chat_log_box.add_child(label)
+	chat_messages.append(label)
+	while chat_messages.size() > CHAT_LOG_MAX:
+		var old: Label = chat_messages.pop_front()
+		old.queue_free()
+
+
+func _show_chat_bubble(id: String, text: String, target: Node3D) -> void:
+	if chat_bubbles.has(id):
+		chat_bubbles[id]["node"].queue_free()
+		chat_bubbles.erase(id)
+	var panel := _make_chat_bubble(text)
+	ui_layer.add_child(panel)
+	chat_bubbles[id] = {"node": panel, "target": target, "timer": CHAT_BUBBLE_DURATION}
+
+
+func _on_net_chat_received(sender_id: String, username: String, text: String) -> void:
+	_append_chat_log(username, text)
+	var id := "__local__" if sender_id == client_id else sender_id
+	var target: Node3D = null
+	if sender_id == client_id:
+		target = player
+	elif remote_players.has(sender_id):
+		target = remote_players[sender_id]
+	if target:
+		_show_chat_bubble(id, text, target)
+
+
 func _set_state(s: int) -> void:
 	state = s
 	menu_panel.visible = s == State.MENU
@@ -390,6 +579,7 @@ func _set_state(s: int) -> void:
 	gender_panel.visible = s == State.GENDER
 	preview_panel.visible = s == State.PREVIEW
 	joystick.visible = s == State.GAME
+	chat_panel.visible = s == State.GAME
 
 	menu_cam.current = s == State.MENU or s == State.USERNAME or s == State.GENDER
 	preview_cam.current = s == State.PREVIEW
@@ -577,6 +767,8 @@ func _enter_game(profile: Dictionary) -> void:
 	game_cam.global_position = player.global_position + GAME_CAM_OFFSET
 	game_cam.look_at(player.global_position + Vector3(0, 1.2, 0), Vector3.UP)
 
+	_register_nametag("__local__", profile.get("username", ""), player)
+
 	_set_state(State.GAME)
 	net.join(client_id)
 
@@ -607,6 +799,7 @@ func _spawn_remote_player(other_id: String, data: Dictionary) -> void:
 	rp.rotation.y = data.get("ry", 0.0)
 	rp.update_state(data.get("x", 0.0), data.get("y", 0.0), data.get("z", 0.0), data.get("ry", 0.0), data.get("anim", "Idle"))
 	remote_players[other_id] = rp
+	_register_nametag(other_id, data.get("profile", {}).get("username", ""), rp)
 
 
 func _on_net_player_state(data: Dictionary) -> void:
@@ -623,3 +816,9 @@ func _on_net_player_left(other_id: String) -> void:
 	var rp: Node = remote_players[other_id]
 	remote_players.erase(other_id)
 	rp.queue_free()
+	if nametags.has(other_id):
+		nametags[other_id]["node"].queue_free()
+		nametags.erase(other_id)
+	if chat_bubbles.has(other_id):
+		chat_bubbles[other_id]["node"].queue_free()
+		chat_bubbles.erase(other_id)
