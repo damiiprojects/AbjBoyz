@@ -6,6 +6,11 @@ const JoystickScript := preload("res://joystick.gd")
 const NetClientScript := preload("res://net_client.gd")
 const RemotePlayerScript := preload("res://remote_player.gd")
 
+const MainMapScene := preload("res://main_map.tscn")
+const CharCustomizationScene := preload("res://char_customization.tscn")
+const WaitingRoomScene := preload("res://waiting_room.tscn")
+const GameRoom1Scene := preload("res://gameroom_1.tscn")
+
 const CLIENT_ID_PATH := "user://client_id.txt"
 const STATE_SEND_INTERVAL := 0.1
 
@@ -20,8 +25,6 @@ const NAME_POOL := [
 	"Femi", "Zainab", "Kelechi", "Bisi",
 ]
 
-const PLATFORM_SIZE := Vector2(80, 80)
-const GROUND_TILE_REPEAT := 24.0
 const ORBIT_SPEED := 0.12
 const TURNTABLE_SPEED := 0.6
 const GAME_CAM_OFFSET := Vector3(0, 12, 9.5)
@@ -29,7 +32,7 @@ const NAMETAG_OFFSET := Vector3(0, 2.1, 0)
 const CHAT_BUBBLE_OFFSET := Vector3(0, 2.85, 0)
 const CHAT_BUBBLE_DURATION := 4.0
 const CHAT_LOG_MAX := 6
-const ROOM_FLOOR_SIZE := Vector2(24, 24)
+const CHAR_CUSTOMIZATION_POSITION := Vector3(0, 0, -500)
 
 enum State { MENU, USERNAME, GENDER, PREVIEW, GAME }
 
@@ -50,6 +53,8 @@ var chat_open := false
 var chat_unread := 0
 
 # world nodes
+var main_map_instance: Node3D
+var char_customization_instance: Node3D
 var menu_pivot: Node3D
 var menu_cam: Camera3D
 var preview_pivot: Node3D
@@ -86,7 +91,8 @@ var _creating_account := false
 var current_invite_id := ""
 var invite_time_left := 0.0
 var current_room: Variant = null
-var room_floor: Node3D = null
+var waiting_room_instance: Node3D = null
+var gameroom_instance: Node3D = null
 var pre_room_position := Vector3.ZERO
 var pre_room_rotation := 0.0
 
@@ -110,9 +116,8 @@ func _ready() -> void:
 	rng.randomize()
 	client_id = _load_or_create_client_id()
 	_build_environment()
-	_build_platform()
-	_build_menu_camera()
-	_build_preview_stage()
+	_build_main_map()
+	_build_char_customization()
 	_build_game_camera()
 	_build_ui()
 	_set_state(State.MENU)
@@ -211,81 +216,68 @@ func _build_environment() -> void:
 	add_child(world_env)
 
 
-func _build_platform() -> void:
-	var body := StaticBody3D.new()
-	body.name = "SpawnPlatform"
-	add_child(body)
-
-	var mesh := MeshInstance3D.new()
-	var box := BoxMesh.new()
-	box.size = Vector3(PLATFORM_SIZE.x, 2.0, PLATFORM_SIZE.y)
-	mesh.mesh = box
-	mesh.position = Vector3(0, -1.0, 0)
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.45, 0.47, 0.44)
-	mesh.material_override = mat
-	body.add_child(mesh)
-
-	var coll := CollisionShape3D.new()
-	var shape := BoxShape3D.new()
-	shape.size = Vector3(PLATFORM_SIZE.x, 2.0, PLATFORM_SIZE.y)
-	coll.shape = shape
-	coll.position = Vector3(0, -1.0, 0)
-	body.add_child(coll)
-
-	var ground := MeshInstance3D.new()
-	var ground_plane := PlaneMesh.new()
-	ground_plane.size = PLATFORM_SIZE
-	ground.mesh = ground_plane
-	ground.position = Vector3(0, 0.001, 0)
-	var ground_mat := StandardMaterial3D.new()
-	ground_mat.albedo_texture = load("res://assets/ground/slate_tile.png")
-	ground_mat.albedo_color = Color(0.68, 0.68, 0.68)
-	ground_mat.uv1_scale = Vector3(GROUND_TILE_REPEAT, GROUND_TILE_REPEAT, 1.0)
-	ground_mat.roughness = 0.9
-	ground.material_override = ground_mat
-	add_child(ground)
+func _find_nodes_of_type(node: Node, type_name: String) -> Array:
+	var result: Array = []
+	for child in node.get_children():
+		if child.is_class(type_name):
+			result.append(child)
+		result.append_array(_find_nodes_of_type(child, type_name))
+	return result
 
 
-func _build_menu_camera() -> void:
-	menu_pivot = Node3D.new()
-	menu_pivot.name = "MenuCamPivot"
-	menu_pivot.position = Vector3(0, 5, 0)
-	add_child(menu_pivot)
-
-	menu_cam = Camera3D.new()
-	menu_cam.fov = 45
-	menu_pivot.add_child(menu_cam)
-	menu_cam.position = Vector3(0, 85, 65)
-	menu_cam.look_at(menu_pivot.global_position, Vector3.UP)
+func _get_spawn_points(instance: Node) -> Array:
+	var markers := _find_nodes_of_type(instance, "Marker3D")
+	markers.sort_custom(func(a, b): return a.name < b.name)
+	return markers
 
 
-func _build_preview_stage() -> void:
-	var stage_pos := Vector3(0, 0, -500)
+func _spawn_point_position(instance: Node, index: int) -> Vector3:
+	var points := _get_spawn_points(instance)
+	if points.is_empty():
+		return Vector3.ZERO
+	return points[index % points.size()].position
 
-	var ground := MeshInstance3D.new()
-	var plane := PlaneMesh.new()
-	plane.size = Vector2(6, 6)
-	ground.mesh = plane
-	ground.position = stage_pos + Vector3(0, -0.02, 0)
-	var gmat := StandardMaterial3D.new()
-	gmat.albedo_color = Color(0.3, 0.35, 0.3)
-	ground.material_override = gmat
-	add_child(ground)
 
-	preview_pivot = Node3D.new()
-	preview_pivot.name = "PreviewPivot"
-	preview_pivot.position = stage_pos
-	add_child(preview_pivot)
+# main_map.tscn, char_customization.tscn, waiting_room.tscn and gameroom_1.tscn
+# are plain scenes you can open and redesign freely in the editor (geometry,
+# spawn points as Marker3D nodes anywhere under them, and for main_map the
+# Camera3D under MenuCamPivot) — this code only instances them and looks up
+# their spawn points / camera by node type, it never hardcodes their layout.
+func _build_main_map() -> void:
+	main_map_instance = MainMapScene.instantiate()
+	add_child(main_map_instance)
+	main_map_instance.position = Vector3.ZERO
+
+	menu_pivot = main_map_instance.get_node_or_null("MenuCamPivot")
+	if menu_pivot == null:
+		menu_pivot = main_map_instance
+
+	var cams := _find_nodes_of_type(main_map_instance, "Camera3D")
+	if not cams.is_empty():
+		menu_cam = cams[0]
+	else:
+		menu_cam = Camera3D.new()
+		add_child(menu_cam)
+
+
+func _build_char_customization() -> void:
+	char_customization_instance = CharCustomizationScene.instantiate()
+	add_child(char_customization_instance)
+	char_customization_instance.position = CHAR_CUSTOMIZATION_POSITION
+
+	preview_pivot = char_customization_instance.get_node_or_null("PreviewPivot")
+	if preview_pivot == null:
+		preview_pivot = char_customization_instance
 
 	preview_char_root = Node3D.new()
 	preview_pivot.add_child(preview_char_root)
 
-	preview_cam = Camera3D.new()
-	preview_cam.fov = 45
-	add_child(preview_cam)
-	preview_cam.position = stage_pos + Vector3(0, 1.1, 2.6)
-	preview_cam.look_at(stage_pos + Vector3(0, 1.0, 0), Vector3.UP)
+	var cams := _find_nodes_of_type(char_customization_instance, "Camera3D")
+	if not cams.is_empty():
+		preview_cam = cams[0]
+	else:
+		preview_cam = Camera3D.new()
+		add_child(preview_cam)
 
 
 func _build_game_camera() -> void:
@@ -1031,10 +1023,15 @@ func _enter_game(profile: Dictionary) -> void:
 
 	player = CharacterBody3D.new()
 	player.set_script(PlayerScript)
-	player.position = Vector3(0, 0.1, 0)
 	if _pending_spawn != null:
 		player.position = Vector3(_pending_spawn.get("x", 0.0), _pending_spawn.get("y", 0.1), _pending_spawn.get("z", 0.0))
 		player.rotation.y = _pending_spawn.get("ry", 0.0)
+	else:
+		var spawn_points := _get_spawn_points(main_map_instance)
+		if spawn_points.is_empty():
+			player.position = Vector3(0, 0.1, 0)
+		else:
+			player.position = spawn_points[rng.randi_range(0, spawn_points.size() - 1)].position
 
 	var coll := CollisionShape3D.new()
 	var shape := CapsuleShape3D.new()
@@ -1145,42 +1142,17 @@ func _dismiss_invite_popup(accept: bool) -> void:
 	invite_panel.visible = false
 
 
-func _room_slot_offset(index: int, total: int) -> Vector3:
-	if total <= 1:
-		return Vector3.ZERO
-	var angle := (TAU / float(total)) * float(index)
-	var radius := 3.0
-	return Vector3(cos(angle) * radius, 0.0, sin(angle) * radius)
+func _room_member_index(members: Array) -> int:
+	for i in range(members.size()):
+		if members[i].get("client_id", "") == client_id:
+			return i
+	return 0
 
 
-func _build_room_floor(origin_pos: Vector3) -> void:
-	if room_floor:
-		room_floor.queue_free()
-		room_floor = null
-
-	var body := StaticBody3D.new()
-	add_child(body)
-
-	var mesh := MeshInstance3D.new()
-	var box := BoxMesh.new()
-	box.size = Vector3(ROOM_FLOOR_SIZE.x, 2.0, ROOM_FLOOR_SIZE.y)
-	mesh.mesh = box
-	mesh.position = origin_pos + Vector3(0, -1.0, 0)
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.32, 0.22, 0.4)
-	mesh.material_override = mat
-	body.add_child(mesh)
-
-	var coll := CollisionShape3D.new()
-	var shape := BoxShape3D.new()
-	shape.size = Vector3(ROOM_FLOOR_SIZE.x, 2.0, ROOM_FLOOR_SIZE.y)
-	coll.shape = shape
-	coll.position = origin_pos + Vector3(0, -1.0, 0)
-	body.add_child(coll)
-
-	room_floor = body
-
-
+# waiting_room.tscn and gameroom_1.tscn are instanced fresh per concurrent
+# group of players, each at its own server-provided origin so simultaneous
+# games never overlap; members are placed on the instance's Marker3D spawn
+# points (freely editable in each scene) rather than a hardcoded layout.
 func _on_net_room_joined(room_id: String, members: Array, duration_sec: float, origin: Dictionary) -> void:
 	if not player:
 		return
@@ -1188,14 +1160,16 @@ func _on_net_room_joined(room_id: String, members: Array, duration_sec: float, o
 	pre_room_rotation = player.rotation.y
 
 	var origin_pos := Vector3(origin.get("x", 0.0), origin.get("y", 0.0), origin.get("z", 0.0))
-	_build_room_floor(origin_pos)
 
-	var my_index := 0
-	for i in range(members.size()):
-		if members[i].get("client_id", "") == client_id:
-			my_index = i
-			break
-	player.global_position = origin_pos + _room_slot_offset(my_index, members.size())
+	if waiting_room_instance:
+		waiting_room_instance.queue_free()
+		waiting_room_instance = null
+	waiting_room_instance = WaitingRoomScene.instantiate()
+	add_child(waiting_room_instance)
+	waiting_room_instance.position = origin_pos
+
+	var my_index := _room_member_index(members)
+	player.global_position = origin_pos + _spawn_point_position(waiting_room_instance, my_index)
 	player.rotation.y = 0.0
 	net.send_state(player.global_position.x, player.global_position.y, player.global_position.z, player.rotation.y, player.anim_name)
 
@@ -1204,7 +1178,7 @@ func _on_net_room_joined(room_id: String, members: Array, duration_sec: float, o
 		names.append("@%s" % m.get("username", "?"))
 	room_members_label.text = "With: %s" % ", ".join(names)
 
-	current_room = {"room_id": room_id, "time_left": duration_sec, "members": members}
+	current_room = {"room_id": room_id, "time_left": duration_sec, "members": members, "origin": origin_pos}
 	room_vote_button.text = "Start Now"
 	room_panel.visible = true
 	_append_system_log("Teleported to a waiting room with %d player(s)." % members.size())
@@ -1227,6 +1201,27 @@ func _on_net_room_started(room_id: String) -> void:
 		return
 	_append_system_log("The game is starting!")
 	room_timer_label.text = "Starting..."
+
+	if waiting_room_instance:
+		waiting_room_instance.queue_free()
+		waiting_room_instance = null
+
+	var origin_pos: Vector3 = current_room["origin"]
+	var members: Array = current_room["members"]
+
+	if gameroom_instance:
+		gameroom_instance.queue_free()
+		gameroom_instance = null
+	gameroom_instance = GameRoom1Scene.instantiate()
+	add_child(gameroom_instance)
+	gameroom_instance.position = origin_pos
+
+	if player:
+		var my_index := _room_member_index(members)
+		player.global_position = origin_pos + _spawn_point_position(gameroom_instance, my_index)
+		player.rotation.y = 0.0
+		net.send_state(player.global_position.x, player.global_position.y, player.global_position.z, player.rotation.y, player.anim_name)
+
 	await get_tree().create_timer(3.5).timeout
 	_leave_room()
 
@@ -1242,9 +1237,12 @@ func _leave_room() -> void:
 	current_room = null
 	room_panel.visible = false
 	room_vote_button.text = "Start Now"
-	if room_floor:
-		room_floor.queue_free()
-		room_floor = null
+	if waiting_room_instance:
+		waiting_room_instance.queue_free()
+		waiting_room_instance = null
+	if gameroom_instance:
+		gameroom_instance.queue_free()
+		gameroom_instance = null
 	if player:
 		player.global_position = pre_room_position
 		player.rotation.y = pre_room_rotation

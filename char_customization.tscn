@@ -1,0 +1,20 @@
+[gd_scene format=3]
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_bcrnw"]
+albedo_color = Color(0.3, 0.35, 0.3, 1)
+
+[sub_resource type="PlaneMesh" id="PlaneMesh_dtjaw"]
+size = Vector2(6, 6)
+
+[node name="CharCustomization" type="Node3D" unique_id=74818787]
+
+[node name="Ground" type="MeshInstance3D" parent="." unique_id=1229276816]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.02, 0)
+material_override = SubResource("StandardMaterial3D_bcrnw")
+mesh = SubResource("PlaneMesh_dtjaw")
+
+[node name="PreviewPivot" type="Node3D" parent="." unique_id=887452177]
+
+[node name="PreviewCam" type="Camera3D" parent="." unique_id=1649129755]
+transform = Transform3D(1, 0, 0, 0, 0.9992612, 0.03843313, 0, -0.03843313, 0.9992612, 0, 1.1, 2.6)
+fov = 45.0

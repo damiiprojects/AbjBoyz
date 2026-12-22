@@ -1,0 +1,51 @@
+[gd_scene format=3]
+
+[ext_resource type="Texture2D" path="res://assets/ground/slate_tile.png" id="1_dyl4d"]
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_km2bi"]
+albedo_color = Color(0.45, 0.47, 0.44, 1)
+
+[sub_resource type="BoxMesh" id="BoxMesh_5hk42"]
+size = Vector3(80, 2, 80)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_ob7o4"]
+size = Vector3(80, 2, 80)
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_1ns3a"]
+albedo_color = Color(0.68, 0.68, 0.68, 1)
+albedo_texture = ExtResource("1_dyl4d")
+roughness = 0.9
+uv1_scale = Vector3(24, 24, 1)
+
+[sub_resource type="PlaneMesh" id="PlaneMesh_v4mvp"]
+size = Vector2(80, 80)
+
+[node name="MainMap" type="Node3D" unique_id=1430390796]
+
+[node name="SpawnPlatform" type="StaticBody3D" parent="." unique_id=328337367]
+
+[node name="@MeshInstance3D@2" type="MeshInstance3D" parent="SpawnPlatform" unique_id=691473706]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1, 0)
+material_override = SubResource("StandardMaterial3D_km2bi")
+mesh = SubResource("BoxMesh_5hk42")
+
+[node name="@CollisionShape3D@3" type="CollisionShape3D" parent="SpawnPlatform" unique_id=1598192170]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -1, 0)
+shape = SubResource("BoxShape3D_ob7o4")
+
+[node name="GroundDecal" type="MeshInstance3D" parent="." unique_id=1358409493]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.001, 0)
+material_override = SubResource("StandardMaterial3D_1ns3a")
+mesh = SubResource("PlaneMesh_v4mvp")
+
+[node name="MenuCamPivot" type="Node3D" parent="." unique_id=1908320062]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 0)
+
+[node name="MenuCam" type="Camera3D" parent="MenuCamPivot" unique_id=521955352]
+transform = Transform3D(1, 0, 0, 0, 0.6074501, 0.79435784, 0, -0.79435784, 0.6074501, 0, 85, 65)
+fov = 45.0
+
+[node name="SpawnPoints" type="Node3D" parent="." unique_id=907562363]
+
+[node name="SpawnPoint1" type="Marker3D" parent="SpawnPoints" unique_id=34988041]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.1, 0)

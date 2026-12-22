@@ -261,8 +261,8 @@ function handleChat(ws, msg) {
 const INVITE_RESPONSE_WINDOW = 15000;
 const ROOM_DURATION = 180;
 const ROOM_CLOSE_GRACE = 4000;
-const INVITE_ROUND_MIN_DELAY = 15000;
-const INVITE_ROUND_MAX_DELAY = 35000;
+const INVITE_ROUND_MIN_DELAY = 3000;
+const INVITE_ROUND_MAX_DELAY = 8000;
 
 let roomSeq = 0;
 function nextRoomOrigin() {
@@ -281,14 +281,24 @@ function tryStartInviteRound() {
   }
   if (eligible.length < 2) return;
 
-  const poolSize = Math.min(7, eligible.length);
-  const count = 2 + Math.floor(Math.random() * (poolSize - 1));
   for (let i = eligible.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
     [eligible[i], eligible[j]] = [eligible[j], eligible[i]];
   }
-  const chosen = eligible.slice(0, count);
 
+  // Sweep the whole eligible pool into as many separate, concurrent
+  // invite rounds (separate games) as it divides into.
+  let offset = 0;
+  while (eligible.length - offset >= 2) {
+    const remaining = eligible.length - offset;
+    const poolSize = Math.min(7, remaining);
+    const count = 2 + Math.floor(Math.random() * (poolSize - 1));
+    startInviteRound(eligible.slice(offset, offset + count));
+    offset += count;
+  }
+}
+
+function startInviteRound(chosen) {
   const inviteId = randomId();
   const round = { candidates: new Set(chosen), responses: new Map() };
   round.timer = setTimeout(() => resolveInviteRound(inviteId), INVITE_RESPONSE_WINDOW);
