@@ -1054,8 +1054,7 @@ func _enter_game(profile: Dictionary) -> void:
 	player.character_inst = char_inst
 	player.joystick = joystick
 
-	game_cam.global_position = player.global_position + GAME_CAM_OFFSET
-	game_cam.look_at(player.global_position + Vector3(0, 1.2, 0), Vector3.UP)
+	_snap_game_cam()
 
 	_register_nametag("__local__", profile.get("username", ""), player)
 
@@ -1070,8 +1069,7 @@ func _on_net_roster_received(players: Array, spawn: Variant) -> void:
 	if spawn != null and player:
 		player.global_position = Vector3(spawn.get("x", 0.0), spawn.get("y", 0.0), spawn.get("z", 0.0))
 		player.rotation.y = spawn.get("ry", 0.0)
-		game_cam.global_position = player.global_position + GAME_CAM_OFFSET
-		game_cam.look_at(player.global_position + Vector3(0, 1.2, 0), Vector3.UP)
+		_snap_game_cam()
 	for entry in players:
 		_spawn_remote_player(entry.get("client_id", ""), entry)
 
@@ -1142,6 +1140,13 @@ func _dismiss_invite_popup(accept: bool) -> void:
 	invite_panel.visible = false
 
 
+func _snap_game_cam() -> void:
+	if not player:
+		return
+	game_cam.global_position = player.global_position + GAME_CAM_OFFSET
+	game_cam.look_at(player.global_position + Vector3(0, 1.2, 0), Vector3.UP)
+
+
 func _room_member_index(members: Array) -> int:
 	for i in range(members.size()):
 		if members[i].get("client_id", "") == client_id:
@@ -1172,6 +1177,7 @@ func _on_net_room_joined(room_id: String, members: Array, duration_sec: float, o
 	player.global_position = origin_pos + _spawn_point_position(waiting_room_instance, my_index)
 	player.rotation.y = 0.0
 	net.send_state(player.global_position.x, player.global_position.y, player.global_position.z, player.rotation.y, player.anim_name)
+	_snap_game_cam()
 
 	var names: Array = []
 	for m in members:
@@ -1221,6 +1227,7 @@ func _on_net_room_started(room_id: String) -> void:
 		player.global_position = origin_pos + _spawn_point_position(gameroom_instance, my_index)
 		player.rotation.y = 0.0
 		net.send_state(player.global_position.x, player.global_position.y, player.global_position.z, player.rotation.y, player.anim_name)
+		_snap_game_cam()
 
 	await get_tree().create_timer(3.5).timeout
 	_leave_room()
@@ -1247,3 +1254,4 @@ func _leave_room() -> void:
 		player.global_position = pre_room_position
 		player.rotation.y = pre_room_rotation
 		net.send_state(player.global_position.x, player.global_position.y, player.global_position.z, player.rotation.y, player.anim_name)
+		_snap_game_cam()
