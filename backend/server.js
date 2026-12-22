@@ -35,8 +35,17 @@ function isValidProfileFields(msg) {
   return PROFILE_FIELDS.every((f) => typeof msg[f] === "string" && msg[f].length > 0);
 }
 
-// connections currently in the shared world: ws -> { client_id, profile, state }
+// connections currently in the shared world: ws -> { client_id, profile, state, pendingInvite, roomId }
 const world = new Map();
+
+// invite_id -> { candidates: Set<ws>, responses: Map<ws,bool>, timer }
+const inviteRounds = new Map();
+// room_id -> { id, members: Set<ws>, skipVotes: Set<client_id>, started, timer }
+const rooms = new Map();
+
+function randomId() {
+  return Math.random().toString(36).slice(2) + Date.now().toString(36);
+}
 
 function send(ws, obj) {
   if (ws.readyState === ws.OPEN) {
@@ -172,7 +181,7 @@ async function handleJoin(ws, msg) {
   const state = spawn
     ? { x: spawn.x, y: spawn.y, z: spawn.z, ry: spawn.ry, anim: "Idle" }
     : { x: 0, y: 0, z: 0, ry: 0, anim: "Idle" };
-  world.set(ws, { client_id, profile, state });
+  world.set(ws, { client_id, profile, state, pendingInvite: null, roomId: null });
 
   const roster = [];
   for (const [otherWs, info] of world.entries()) {
@@ -247,6 +256,136 @@ function handleChat(ws, msg) {
   }
 }
 
+// ---------- gamemaster: invite -> accept -> waiting room ----------
+
+const INVITE_RESPONSE_WINDOW = 15000;
+const ROOM_DURATION = 180;
+const ROOM_CLOSE_GRACE = 4000;
+const INVITE_ROUND_MIN_DELAY = 15000;
+const INVITE_ROUND_MAX_DELAY = 35000;
+
+let roomSeq = 0;
+function nextRoomOrigin() {
+  roomSeq += 1;
+  return { x: roomSeq * 60, y: 0, z: -3000 };
+}
+
+function broadcastRoom(room, obj) {
+  for (const ws of room.members) send(ws, obj);
+}
+
+function tryStartInviteRound() {
+  const eligible = [];
+  for (const [ws, info] of world.entries()) {
+    if (!info.pendingInvite && !info.roomId) eligible.push(ws);
+  }
+  if (eligible.length < 2) return;
+
+  const poolSize = Math.min(7, eligible.length);
+  const count = 2 + Math.floor(Math.random() * (poolSize - 1));
+  for (let i = eligible.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [eligible[i], eligible[j]] = [eligible[j], eligible[i]];
+  }
+  const chosen = eligible.slice(0, count);
+
+  const inviteId = randomId();
+  const round = { candidates: new Set(chosen), responses: new Map() };
+  round.timer = setTimeout(() => resolveInviteRound(inviteId), INVITE_RESPONSE_WINDOW);
+  inviteRounds.set(inviteId, round);
+
+  for (const ws of chosen) {
+    const info = world.get(ws);
+    info.pendingInvite = inviteId;
+    send(ws, { type: "game_invite", invite_id: inviteId, expires_in: INVITE_RESPONSE_WINDOW / 1000 });
+  }
+}
+
+function handleInviteResponse(ws, msg) {
+  const round = inviteRounds.get(msg.invite_id);
+  if (!round || !round.candidates.has(ws) || round.responses.has(ws)) return;
+  round.responses.set(ws, !!msg.accept);
+  if (round.responses.size === round.candidates.size) {
+    clearTimeout(round.timer);
+    resolveInviteRound(msg.invite_id);
+  }
+}
+
+function resolveInviteRound(inviteId) {
+  const round = inviteRounds.get(inviteId);
+  if (!round) return;
+  inviteRounds.delete(inviteId);
+
+  const accepted = [];
+  for (const ws of round.candidates) {
+    const info = world.get(ws);
+    if (info) info.pendingInvite = null;
+    if (round.responses.get(ws)) accepted.push(ws);
+  }
+  if (accepted.length >= 2) createRoom(accepted);
+}
+
+function createRoom(memberWs) {
+  const roomId = randomId();
+  const origin = nextRoomOrigin();
+  const room = { id: roomId, members: new Set(memberWs), skipVotes: new Set(), started: false };
+
+  const memberList = memberWs.map((ws) => {
+    const info = world.get(ws);
+    info.roomId = roomId;
+    return { client_id: info.client_id, username: info.profile.username };
+  });
+
+  room.timer = setTimeout(() => startRoom(roomId), ROOM_DURATION * 1000);
+  rooms.set(roomId, room);
+
+  for (const ws of memberWs) {
+    send(ws, { type: "room_joined", room_id: roomId, members: memberList, duration_sec: ROOM_DURATION, origin });
+  }
+}
+
+function handleVoteSkip(ws, msg) {
+  const info = world.get(ws);
+  if (!info || !info.roomId || info.roomId !== msg.room_id) return;
+  const room = rooms.get(info.roomId);
+  if (!room || room.started) return;
+
+  room.skipVotes.add(info.client_id);
+  const total = room.members.size;
+  const needed = Math.floor(total / 2) + 1;
+  broadcastRoom(room, { type: "room_vote_update", room_id: room.id, votes: room.skipVotes.size, needed, total });
+  if (room.skipVotes.size >= needed) {
+    clearTimeout(room.timer);
+    startRoom(room.id);
+  }
+}
+
+function startRoom(roomId) {
+  const room = rooms.get(roomId);
+  if (!room || room.started) return;
+  room.started = true;
+  broadcastRoom(room, { type: "room_started", room_id: roomId });
+  setTimeout(() => closeRoom(roomId), ROOM_CLOSE_GRACE);
+}
+
+function closeRoom(roomId) {
+  const room = rooms.get(roomId);
+  if (!room) return;
+  rooms.delete(roomId);
+  for (const ws of room.members) {
+    const info = world.get(ws);
+    if (info) info.roomId = null;
+  }
+}
+
+function scheduleNextInviteRound() {
+  const delay = INVITE_ROUND_MIN_DELAY + Math.random() * (INVITE_ROUND_MAX_DELAY - INVITE_ROUND_MIN_DELAY);
+  setTimeout(() => {
+    tryStartInviteRound();
+    scheduleNextInviteRound();
+  }, delay);
+}
+
 async function persistPosition(info) {
   const { x, y, z, ry } = info.state;
   try {
@@ -265,6 +404,34 @@ async function handleLeave(ws) {
   world.delete(ws);
   broadcast({ type: "player_left", client_id: info.client_id });
   await persistPosition(info);
+
+  if (info.pendingInvite) {
+    const round = inviteRounds.get(info.pendingInvite);
+    if (round) {
+      round.candidates.delete(ws);
+      round.responses.delete(ws);
+      if (round.candidates.size > 0 && round.responses.size === round.candidates.size) {
+        clearTimeout(round.timer);
+        resolveInviteRound(info.pendingInvite);
+      }
+    }
+  }
+
+  if (info.roomId) {
+    const room = rooms.get(info.roomId);
+    if (room) {
+      room.members.delete(ws);
+      if (room.members.size < 2 && !room.started) {
+        clearTimeout(room.timer);
+        broadcastRoom(room, { type: "room_closed", room_id: info.roomId, reason: "Not enough players left." });
+        for (const memberWs of room.members) {
+          const memberInfo = world.get(memberWs);
+          if (memberInfo) memberInfo.roomId = null;
+        }
+        rooms.delete(info.roomId);
+      }
+    }
+  }
 }
 
 const POSITION_AUTOSAVE_INTERVAL = 5000;
@@ -282,6 +449,8 @@ const handlers = {
   join: handleJoin,
   state: handleState,
   chat: handleChat,
+  invite_response: handleInviteResponse,
+  vote_skip: handleVoteSkip,
 };
 
 const httpServer = http.createServer((req, res) => {
@@ -313,4 +482,5 @@ wss.on("connection", (ws) => {
 
 httpServer.listen(PORT, () => {
   console.log(`AbjBoyz relay server listening on ${PORT}`);
+  scheduleNextInviteRound();
 });

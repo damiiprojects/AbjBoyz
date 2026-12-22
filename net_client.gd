@@ -16,6 +16,11 @@ signal player_left(client_id: String)
 signal join_error(message: String)
 signal chat_received(client_id: String, username: String, text: String, scope: String, to: String)
 signal chat_error(message: String)
+signal game_invite(invite_id: String, expires_in: float)
+signal room_joined(room_id: String, members: Array, duration_sec: float, origin: Dictionary)
+signal room_vote_update(room_id: String, votes: int, needed: int, total: int)
+signal room_started(room_id: String)
+signal room_closed(room_id: String, reason: String)
 
 var _socket := WebSocketPeer.new()
 var _connected := false
@@ -77,6 +82,16 @@ func _handle_packet(text: String) -> void:
 			chat_received.emit(msg.get("client_id", ""), msg.get("username", ""), msg.get("text", ""), msg.get("scope", "local"), msg.get("to", ""))
 		"chat_error":
 			chat_error.emit(msg.get("message", ""))
+		"game_invite":
+			game_invite.emit(msg.get("invite_id", ""), float(msg.get("expires_in", 15.0)))
+		"room_joined":
+			room_joined.emit(msg.get("room_id", ""), msg.get("members", []), float(msg.get("duration_sec", 180.0)), msg.get("origin", {}))
+		"room_vote_update":
+			room_vote_update.emit(msg.get("room_id", ""), int(msg.get("votes", 0)), int(msg.get("needed", 0)), int(msg.get("total", 0)))
+		"room_started":
+			room_started.emit(msg.get("room_id", ""))
+		"room_closed":
+			room_closed.emit(msg.get("room_id", ""), msg.get("reason", ""))
 
 
 func _send(obj: Dictionary) -> void:
@@ -112,3 +127,11 @@ func send_chat(text: String, to: String = "") -> void:
 	if to != "":
 		payload["to"] = to
 	_send(payload)
+
+
+func respond_invite(invite_id: String, accept: bool) -> void:
+	_send({"type": "invite_response", "invite_id": invite_id, "accept": accept})
+
+
+func vote_skip(room_id: String) -> void:
+	_send({"type": "vote_skip", "room_id": room_id})

@@ -29,6 +29,7 @@ const NAMETAG_OFFSET := Vector3(0, 2.1, 0)
 const CHAT_BUBBLE_OFFSET := Vector3(0, 2.85, 0)
 const CHAT_BUBBLE_DURATION := 4.0
 const CHAT_LOG_MAX := 6
+const ROOM_FLOOR_SIZE := Vector2(24, 24)
 
 enum State { MENU, USERNAME, GENDER, PREVIEW, GAME }
 
@@ -82,6 +83,20 @@ var signed_in_label: Label
 var enter_button: Button
 var _creating_account := false
 
+var current_invite_id := ""
+var invite_time_left := 0.0
+var current_room: Variant = null
+var room_floor: Node3D = null
+var pre_room_position := Vector3.ZERO
+var pre_room_rotation := 0.0
+
+var invite_panel: PanelContainer
+var invite_timer_label: Label
+var room_panel: PanelContainer
+var room_timer_label: Label
+var room_vote_button: Button
+var room_members_label: Label
+
 var username_edit: LineEdit
 var username_error: Label
 
@@ -110,6 +125,11 @@ func _ready() -> void:
 	net.roster_received.connect(_on_net_roster_received)
 	net.chat_received.connect(_on_net_chat_received)
 	net.chat_error.connect(_on_net_chat_error)
+	net.game_invite.connect(_on_net_game_invite)
+	net.room_joined.connect(_on_net_room_joined)
+	net.room_vote_update.connect(_on_net_room_vote_update)
+	net.room_started.connect(_on_net_room_started)
+	net.room_closed.connect(_on_net_room_closed)
 	net.ensure_connected()
 
 	await net.connection_ready
@@ -132,6 +152,15 @@ func _process(delta: float) -> void:
 					_state_send_accum = 0.0
 					net.send_state(player.global_position.x, player.global_position.y, player.global_position.z, player.rotation.y, player.anim_name)
 				_update_overhead_ui(delta)
+	if invite_panel.visible:
+		invite_time_left = max(0.0, invite_time_left - delta)
+		invite_timer_label.text = "%ds" % int(ceil(invite_time_left))
+		if invite_time_left <= 0.0:
+			_dismiss_invite_popup(false)
+	if current_room != null:
+		current_room["time_left"] = max(0.0, current_room["time_left"] - delta)
+		var t: int = int(current_room["time_left"])
+		room_timer_label.text = "%d:%02d" % [t / 60, t % 60]
 	_reposition_bottom_panels()
 	var vp_size := get_viewport().get_visible_rect().size
 	joystick.position = Vector2(0, vp_size.y * 0.5)
@@ -139,6 +168,10 @@ func _process(delta: float) -> void:
 	phone_button.position = Vector2(vp_size.x - phone_button.size.x - 24, vp_size.y - phone_button.size.y - 24)
 	chat_panel.size = chat_panel.get_combined_minimum_size()
 	chat_panel.position = Vector2(vp_size.x - chat_panel.size.x - 24, vp_size.y - chat_panel.size.y - 24)
+	invite_panel.size = invite_panel.get_combined_minimum_size()
+	invite_panel.position = Vector2((vp_size.x - invite_panel.size.x) * 0.5, 40)
+	room_panel.size = room_panel.get_combined_minimum_size()
+	room_panel.position = Vector2((vp_size.x - room_panel.size.x) * 0.5, 40)
 
 
 func _load_or_create_client_id() -> String:
@@ -274,6 +307,8 @@ func _build_ui() -> void:
 	_build_preview_panel(layer)
 	_build_joystick(layer)
 	_build_chat_panel(layer)
+	_build_invite_panel(layer)
+	_build_room_panel(layer)
 
 	var theme := _build_theme()
 	menu_panel.theme = theme
@@ -282,6 +317,8 @@ func _build_ui() -> void:
 	preview_panel.theme = theme
 	chat_panel.theme = theme
 	phone_button.theme = theme
+	invite_panel.theme = theme
+	room_panel.theme = theme
 
 
 func _build_theme() -> Theme:
@@ -453,6 +490,64 @@ func _build_preview_panel(layer: CanvasLayer) -> void:
 	enter_button.text = "Enter Game"
 	enter_button.pressed.connect(_on_enter_game_pressed)
 	vbox.add_child(enter_button)
+
+
+func _build_invite_panel(layer: CanvasLayer) -> void:
+	invite_panel = PanelContainer.new()
+	invite_panel.custom_minimum_size = Vector2(420, 0)
+	invite_panel.visible = false
+	layer.add_child(invite_panel)
+
+	var vbox := VBoxContainer.new()
+	invite_panel.add_child(vbox)
+
+	var title := Label.new()
+	title.text = "Wanna play a game?"
+	vbox.add_child(title)
+
+	invite_timer_label = Label.new()
+	invite_timer_label.modulate = Color(1, 1, 1, 0.7)
+	vbox.add_child(invite_timer_label)
+
+	var row := HBoxContainer.new()
+	vbox.add_child(row)
+
+	var yes_button := Button.new()
+	yes_button.text = "Yes"
+	yes_button.pressed.connect(_on_invite_yes_pressed)
+	row.add_child(yes_button)
+
+	var no_button := Button.new()
+	no_button.text = "No"
+	no_button.pressed.connect(_on_invite_no_pressed)
+	row.add_child(no_button)
+
+
+func _build_room_panel(layer: CanvasLayer) -> void:
+	room_panel = PanelContainer.new()
+	room_panel.custom_minimum_size = Vector2(380, 0)
+	room_panel.visible = false
+	layer.add_child(room_panel)
+
+	var vbox := VBoxContainer.new()
+	room_panel.add_child(vbox)
+
+	var title := Label.new()
+	title.text = "Waiting for the game to start"
+	vbox.add_child(title)
+
+	room_members_label = Label.new()
+	room_members_label.modulate = Color(1, 1, 1, 0.75)
+	room_members_label.autowrap_mode = TextServer.AUTOWRAP_WORD
+	vbox.add_child(room_members_label)
+
+	room_timer_label = Label.new()
+	vbox.add_child(room_timer_label)
+
+	room_vote_button = Button.new()
+	room_vote_button.text = "Start Now"
+	room_vote_button.pressed.connect(_on_room_vote_pressed)
+	vbox.add_child(room_vote_button)
 
 
 func _build_joystick(layer: CanvasLayer) -> void:
@@ -1021,3 +1116,136 @@ func _on_net_player_left(other_id: String) -> void:
 	if chat_bubbles.has(other_id):
 		chat_bubbles[other_id]["node"].queue_free()
 		chat_bubbles.erase(other_id)
+
+
+# ---------- gamemaster invites and waiting room ----------
+
+func _on_net_game_invite(invite_id: String, expires_in: float) -> void:
+	if state != State.GAME or current_room != null:
+		net.respond_invite(invite_id, false)
+		return
+	current_invite_id = invite_id
+	invite_time_left = expires_in
+	invite_panel.visible = true
+
+
+func _on_invite_yes_pressed() -> void:
+	_dismiss_invite_popup(true)
+
+
+func _on_invite_no_pressed() -> void:
+	_dismiss_invite_popup(false)
+
+
+func _dismiss_invite_popup(accept: bool) -> void:
+	if current_invite_id == "":
+		return
+	net.respond_invite(current_invite_id, accept)
+	current_invite_id = ""
+	invite_panel.visible = false
+
+
+func _room_slot_offset(index: int, total: int) -> Vector3:
+	if total <= 1:
+		return Vector3.ZERO
+	var angle := (TAU / float(total)) * float(index)
+	var radius := 3.0
+	return Vector3(cos(angle) * radius, 0.0, sin(angle) * radius)
+
+
+func _build_room_floor(origin_pos: Vector3) -> void:
+	if room_floor:
+		room_floor.queue_free()
+		room_floor = null
+
+	var body := StaticBody3D.new()
+	add_child(body)
+
+	var mesh := MeshInstance3D.new()
+	var box := BoxMesh.new()
+	box.size = Vector3(ROOM_FLOOR_SIZE.x, 2.0, ROOM_FLOOR_SIZE.y)
+	mesh.mesh = box
+	mesh.position = origin_pos + Vector3(0, -1.0, 0)
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.32, 0.22, 0.4)
+	mesh.material_override = mat
+	body.add_child(mesh)
+
+	var coll := CollisionShape3D.new()
+	var shape := BoxShape3D.new()
+	shape.size = Vector3(ROOM_FLOOR_SIZE.x, 2.0, ROOM_FLOOR_SIZE.y)
+	coll.shape = shape
+	coll.position = origin_pos + Vector3(0, -1.0, 0)
+	body.add_child(coll)
+
+	room_floor = body
+
+
+func _on_net_room_joined(room_id: String, members: Array, duration_sec: float, origin: Dictionary) -> void:
+	if not player:
+		return
+	pre_room_position = player.global_position
+	pre_room_rotation = player.rotation.y
+
+	var origin_pos := Vector3(origin.get("x", 0.0), origin.get("y", 0.0), origin.get("z", 0.0))
+	_build_room_floor(origin_pos)
+
+	var my_index := 0
+	for i in range(members.size()):
+		if members[i].get("client_id", "") == client_id:
+			my_index = i
+			break
+	player.global_position = origin_pos + _room_slot_offset(my_index, members.size())
+	player.rotation.y = 0.0
+	net.send_state(player.global_position.x, player.global_position.y, player.global_position.z, player.rotation.y, player.anim_name)
+
+	var names: Array = []
+	for m in members:
+		names.append("@%s" % m.get("username", "?"))
+	room_members_label.text = "With: %s" % ", ".join(names)
+
+	current_room = {"room_id": room_id, "time_left": duration_sec, "members": members}
+	room_vote_button.text = "Start Now"
+	room_panel.visible = true
+	_append_system_log("Teleported to a waiting room with %d player(s)." % members.size())
+
+
+func _on_room_vote_pressed() -> void:
+	if current_room == null:
+		return
+	net.vote_skip(current_room["room_id"])
+
+
+func _on_net_room_vote_update(room_id: String, votes: int, needed: int, total: int) -> void:
+	if current_room == null or current_room["room_id"] != room_id:
+		return
+	room_vote_button.text = "Start Now (%d/%d)" % [votes, needed]
+
+
+func _on_net_room_started(room_id: String) -> void:
+	if current_room == null or current_room["room_id"] != room_id:
+		return
+	_append_system_log("The game is starting!")
+	room_timer_label.text = "Starting..."
+	await get_tree().create_timer(3.5).timeout
+	_leave_room()
+
+
+func _on_net_room_closed(room_id: String, reason: String) -> void:
+	if current_room == null or current_room["room_id"] != room_id:
+		return
+	_append_system_log("Waiting room closed: %s" % reason)
+	_leave_room()
+
+
+func _leave_room() -> void:
+	current_room = null
+	room_panel.visible = false
+	room_vote_button.text = "Start Now"
+	if room_floor:
+		room_floor.queue_free()
+		room_floor = null
+	if player:
+		player.global_position = pre_room_position
+		player.rotation.y = pre_room_rotation
+		net.send_state(player.global_position.x, player.global_position.y, player.global_position.z, player.rotation.y, player.anim_name)
