@@ -2,7 +2,7 @@ extends Node
 
 # Set this to your deployed Render URL once the backend/ service is live,
 # e.g. "wss://abjboyz-backend.onrender.com"
-const SERVER_URL := "wss://YOUR-RENDER-URL.onrender.com"
+const SERVER_URL := "wss://abjboyz-2zcv.onrender.com"
 
 signal connection_ready(success: bool)
 signal username_result(username: String, available: bool)
