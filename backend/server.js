@@ -185,12 +185,7 @@ function handleState(ws, msg) {
   broadcast({ type: "player_state", client_id: info.client_id, x, y, z, ry, anim }, ws);
 }
 
-async function handleLeave(ws) {
-  const info = world.get(ws);
-  if (!info) return;
-  world.delete(ws);
-  broadcast({ type: "player_left", client_id: info.client_id });
-
+async function persistPosition(info) {
   const { x, y, z, ry } = info.state;
   try {
     await supabase
@@ -201,6 +196,22 @@ async function handleLeave(ws) {
     console.error("Failed to persist last position for", info.client_id, e);
   }
 }
+
+async function handleLeave(ws) {
+  const info = world.get(ws);
+  if (!info) return;
+  world.delete(ws);
+  broadcast({ type: "player_left", client_id: info.client_id });
+  await persistPosition(info);
+}
+
+const POSITION_AUTOSAVE_INTERVAL = 5000;
+
+setInterval(() => {
+  for (const info of world.values()) {
+    persistPosition(info);
+  }
+}, POSITION_AUTOSAVE_INTERVAL);
 
 const handlers = {
   check_username: handleCheckUsername,
