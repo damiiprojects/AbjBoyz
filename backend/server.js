@@ -50,6 +50,22 @@ function broadcast(obj, exceptWs) {
   }
 }
 
+function normalizeBool(data) {
+  // PostgREST can return a scalar function's result as a plain boolean, or
+  // (depending on call method/version) wrapped in an array of rows/objects.
+  // An empty array is truthy in JS, so unwrap before using it as a boolean.
+  if (Array.isArray(data)) {
+    if (data.length === 0) return false;
+    const first = data[0];
+    if (first !== null && typeof first === "object") {
+      const vals = Object.values(first);
+      return !!vals[0];
+    }
+    return !!first;
+  }
+  return !!data;
+}
+
 async function handleCheckUsername(ws, msg) {
   const username = msg.username || "";
   if (!isValidUsername(username)) {
@@ -61,7 +77,7 @@ async function handleCheckUsername(ws, msg) {
     send(ws, { type: "error", for: "check_username", message: error.message });
     return;
   }
-  send(ws, { type: "username_result", username, available: !data });
+  send(ws, { type: "username_result", username, available: !normalizeBool(data) });
 }
 
 async function handleCreateAccount(ws, msg) {
