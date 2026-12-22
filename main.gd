@@ -38,6 +38,8 @@ var rng := RandomNumberGenerator.new()
 var net: Node
 var client_id := ""
 var saved_profile: Variant = null
+var _joined_world := false
+var _pending_spawn: Variant = null
 var remote_players := {}
 var _state_send_accum := 0.0
 var nametags := {}
@@ -77,6 +79,8 @@ var phone_badge: Label
 var continue_button: Button
 var new_account_button: Button
 var signed_in_label: Label
+var enter_button: Button
+var _creating_account := false
 
 var username_edit: LineEdit
 var username_error: Label
@@ -224,7 +228,7 @@ func _build_menu_camera() -> void:
 
 
 func _build_preview_stage() -> void:
-	var stage_pos := Vector3(0, 0, -40)
+	var stage_pos := Vector3(0, 0, -500)
 
 	var ground := MeshInstance3D.new()
 	var plane := PlaneMesh.new()
@@ -445,7 +449,7 @@ func _build_preview_panel(layer: CanvasLayer) -> void:
 	reroll_button.pressed.connect(_randomize_preview)
 	vbox.add_child(reroll_button)
 
-	var enter_button := Button.new()
+	enter_button = Button.new()
 	enter_button.text = "Enter Game"
 	enter_button.pressed.connect(_on_enter_game_pressed)
 	vbox.add_child(enter_button)
@@ -773,6 +777,14 @@ func _refresh_menu_panel() -> void:
 		continue_button.visible = true
 		signed_in_label.visible = true
 		signed_in_label.text = "Signed in as @%s" % profile.get("username", "")
+		_join_world_if_needed()
+
+
+func _join_world_if_needed() -> void:
+	if _joined_world:
+		return
+	_joined_world = true
+	net.join(client_id)
 
 
 func _on_continue_pressed() -> void:
@@ -865,8 +877,16 @@ func _randomize_preview() -> void:
 
 
 func _on_enter_game_pressed() -> void:
+	if _creating_account:
+		return
+	_creating_account = true
+	if enter_button:
+		enter_button.disabled = true
 	net.create_account(client_id, pending_profile)
 	var result := await _await_account_result()
+	_creating_account = false
+	if enter_button:
+		enter_button.disabled = false
 	if result.has("error"):
 		username_error.text = result["error"]
 		_set_state(State.USERNAME)
@@ -917,6 +937,9 @@ func _enter_game(profile: Dictionary) -> void:
 	player = CharacterBody3D.new()
 	player.set_script(PlayerScript)
 	player.position = Vector3(0, 0.1, 0)
+	if _pending_spawn != null:
+		player.position = Vector3(_pending_spawn.get("x", 0.0), _pending_spawn.get("y", 0.1), _pending_spawn.get("z", 0.0))
+		player.rotation.y = _pending_spawn.get("ry", 0.0)
 
 	var coll := CollisionShape3D.new()
 	var shape := CapsuleShape3D.new()
@@ -945,12 +968,13 @@ func _enter_game(profile: Dictionary) -> void:
 	_register_nametag("__local__", profile.get("username", ""), player)
 
 	_set_state(State.GAME)
-	net.join(client_id)
+	_join_world_if_needed()
 
 
 # ---------- shared world sync ----------
 
 func _on_net_roster_received(players: Array, spawn: Variant) -> void:
+	_pending_spawn = spawn
 	if spawn != null and player:
 		player.global_position = Vector3(spawn.get("x", 0.0), spawn.get("y", 0.0), spawn.get("z", 0.0))
 		player.rotation.y = spawn.get("ry", 0.0)

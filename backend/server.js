@@ -106,6 +106,17 @@ async function handleCreateAccount(ws, msg) {
     .single();
 
   if (error) {
+    if (error.code === "23505" && (error.details || "").includes("client_id")) {
+      const { data: existing } = await supabase
+        .from("players")
+        .select()
+        .eq("client_id", client_id)
+        .single();
+      if (existing) {
+        send(ws, { type: "account_created", profile: toProfile(existing) });
+        return;
+      }
+    }
     if (error.code === "23505") {
       send(ws, { type: "error", for: "create_account", message: "Username already taken." });
     } else {
