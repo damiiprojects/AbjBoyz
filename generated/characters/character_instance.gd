@@ -86,10 +86,13 @@ func play(clip: String) -> void:
 	if anim_player == null:
 		return
 	var full := "CharacterArmature|" + clip
-	if anim_player.has_animation(full):
-		anim_player.play(full)
-	elif anim_player.has_animation(clip):
-		anim_player.play(clip)
+	var anim_name := full if anim_player.has_animation(full) else clip
+	if not anim_player.has_animation(anim_name):
+		return
+	var anim := anim_player.get_animation(anim_name)
+	if anim:
+		anim.loop_mode = Animation.LOOP_LINEAR
+	anim_player.play(anim_name)
 
 
 func _find_skeleton(n: Node) -> Skeleton3D:

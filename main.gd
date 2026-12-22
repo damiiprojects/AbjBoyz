@@ -21,9 +21,10 @@ const NAME_POOL := [
 ]
 
 const PLATFORM_SIZE := Vector2(80, 80)
+const GROUND_TILE_REPEAT := 24.0
 const ORBIT_SPEED := 0.12
 const TURNTABLE_SPEED := 0.6
-const GAME_CAM_OFFSET := Vector3(0, 6, 4.5)
+const GAME_CAM_OFFSET := Vector3(0, 12, 9.5)
 
 enum State { MENU, USERNAME, GENDER, PREVIEW, GAME }
 
@@ -172,6 +173,18 @@ func _build_platform() -> void:
 	coll.shape = shape
 	coll.position = Vector3(0, -1.0, 0)
 	body.add_child(coll)
+
+	var ground := MeshInstance3D.new()
+	var ground_plane := PlaneMesh.new()
+	ground_plane.size = PLATFORM_SIZE
+	ground.mesh = ground_plane
+	ground.position = Vector3(0, 0.001, 0)
+	var ground_mat := StandardMaterial3D.new()
+	ground_mat.albedo_texture = load("res://assets/ground/slate_tile.png")
+	ground_mat.uv1_scale = Vector3(GROUND_TILE_REPEAT, GROUND_TILE_REPEAT, 1.0)
+	ground_mat.roughness = 0.9
+	ground.material_override = ground_mat
+	add_child(ground)
 
 
 func _build_menu_camera() -> void:
