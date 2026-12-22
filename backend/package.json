@@ -1,0 +1,17 @@
+{
+  "name": "abjboyz-backend",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Always-on shared-world relay server for AbjBoyz",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.45.0",
+    "ws": "^8.18.0"
+  }
+}

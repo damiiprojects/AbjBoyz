@@ -1,0 +1,210 @@
+const http = require("http");
+const { WebSocketServer } = require("ws");
+const { createClient } = require("@supabase/supabase-js");
+
+const PORT = process.env.PORT || 10000;
+const SUPABASE_URL = process.env.SUPABASE_URL;
+const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
+  console.error("Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY env vars.");
+}
+
+const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
+
+const PROFILE_FIELDS = [
+  "username",
+  "gender",
+  "outfit_name",
+  "skin_tone_name",
+  "hair_color_name",
+];
+
+function toProfile(row) {
+  if (!row) return null;
+  const p = { client_id: row.client_id };
+  for (const f of PROFILE_FIELDS) p[f] = row[f];
+  return p;
+}
+
+function isValidUsername(name) {
+  return typeof name === "string" && name.length >= 3 && name.length <= 20;
+}
+
+function isValidProfileFields(msg) {
+  return PROFILE_FIELDS.every((f) => typeof msg[f] === "string" && msg[f].length > 0);
+}
+
+// connections currently in the shared world: ws -> { client_id, profile, state }
+const world = new Map();
+
+function send(ws, obj) {
+  if (ws.readyState === ws.OPEN) {
+    ws.send(JSON.stringify(obj));
+  }
+}
+
+function broadcast(obj, exceptWs) {
+  for (const ws of world.keys()) {
+    if (ws !== exceptWs) send(ws, obj);
+  }
+}
+
+async function handleCheckUsername(ws, msg) {
+  const username = msg.username || "";
+  if (!isValidUsername(username)) {
+    send(ws, { type: "username_result", username, available: false });
+    return;
+  }
+  const { data, error } = await supabase.rpc("is_username_taken", { uname: username });
+  if (error) {
+    send(ws, { type: "error", for: "check_username", message: error.message });
+    return;
+  }
+  send(ws, { type: "username_result", username, available: !data });
+}
+
+async function handleCreateAccount(ws, msg) {
+  const client_id = msg.client_id;
+  const username = msg.username;
+  if (typeof client_id !== "string" || client_id.length < 8) {
+    send(ws, { type: "error", for: "create_account", message: "Missing client_id." });
+    return;
+  }
+  if (!isValidUsername(username)) {
+    send(ws, { type: "error", for: "create_account", message: "Invalid username." });
+    return;
+  }
+  if (!isValidProfileFields(msg)) {
+    send(ws, { type: "error", for: "create_account", message: "Invalid character data." });
+    return;
+  }
+
+  const row = { client_id, username };
+  for (const f of PROFILE_FIELDS) if (f !== "username") row[f] = msg[f];
+
+  const { data, error } = await supabase
+    .from("players")
+    .insert(row)
+    .select()
+    .single();
+
+  if (error) {
+    if (error.code === "23505") {
+      send(ws, { type: "error", for: "create_account", message: "Username already taken." });
+    } else {
+      send(ws, { type: "error", for: "create_account", message: error.message });
+    }
+    return;
+  }
+
+  send(ws, { type: "account_created", profile: toProfile(data) });
+}
+
+async function handleGetProfile(ws, msg) {
+  const client_id = msg.client_id;
+  if (typeof client_id !== "string" || client_id.length < 8) {
+    send(ws, { type: "profile", profile: null });
+    return;
+  }
+  const { data, error } = await supabase
+    .from("players")
+    .select("*")
+    .eq("client_id", client_id)
+    .maybeSingle();
+
+  if (error) {
+    send(ws, { type: "error", for: "get_profile", message: error.message });
+    return;
+  }
+  send(ws, { type: "profile", profile: toProfile(data) });
+}
+
+async function handleJoin(ws, msg) {
+  const client_id = msg.client_id;
+  if (typeof client_id !== "string" || client_id.length < 8) {
+    send(ws, { type: "error", for: "join", message: "Missing client_id." });
+    return;
+  }
+  const { data, error } = await supabase
+    .from("players")
+    .select("*")
+    .eq("client_id", client_id)
+    .maybeSingle();
+
+  if (error || !data) {
+    send(ws, { type: "error", for: "join", message: "No account found for this device." });
+    return;
+  }
+
+  const profile = toProfile(data);
+  const state = { x: 0, y: 0, z: 0, ry: 0, anim: "Idle" };
+  world.set(ws, { client_id, profile, state });
+
+  const roster = [];
+  for (const [otherWs, info] of world.entries()) {
+    if (otherWs === ws) continue;
+    roster.push({ client_id: info.client_id, profile: info.profile, ...info.state });
+  }
+  send(ws, { type: "roster", players: roster });
+
+  broadcast({ type: "player_joined", client_id, profile, ...state }, ws);
+}
+
+function handleState(ws, msg) {
+  const info = world.get(ws);
+  if (!info) return;
+  const x = Number(msg.x) || 0;
+  const y = Number(msg.y) || 0;
+  const z = Number(msg.z) || 0;
+  const ry = Number(msg.ry) || 0;
+  const anim = typeof msg.anim === "string" ? msg.anim : "Idle";
+  info.state = { x, y, z, ry, anim };
+  broadcast({ type: "player_state", client_id: info.client_id, x, y, z, ry, anim }, ws);
+}
+
+function handleLeave(ws) {
+  const info = world.get(ws);
+  if (!info) return;
+  world.delete(ws);
+  broadcast({ type: "player_left", client_id: info.client_id });
+}
+
+const handlers = {
+  check_username: handleCheckUsername,
+  create_account: handleCreateAccount,
+  get_profile: handleGetProfile,
+  join: handleJoin,
+  state: handleState,
+};
+
+const httpServer = http.createServer((req, res) => {
+  res.writeHead(200, { "Content-Type": "text/plain" });
+  res.end("AbjBoyz relay server is running.\n");
+});
+
+const wss = new WebSocketServer({ server: httpServer });
+
+wss.on("connection", (ws) => {
+  ws.on("message", (raw) => {
+    let msg;
+    try {
+      msg = JSON.parse(raw.toString());
+    } catch (e) {
+      return;
+    }
+    const handler = handlers[msg.type];
+    if (handler) {
+      Promise.resolve(handler(ws, msg)).catch((e) => {
+        send(ws, { type: "error", for: msg.type, message: String(e) });
+      });
+    }
+  });
+
+  ws.on("close", () => handleLeave(ws));
+  ws.on("error", () => handleLeave(ws));
+});
+
+httpServer.listen(PORT, () => {
+  console.log(`AbjBoyz relay server listening on ${PORT}`);
+});

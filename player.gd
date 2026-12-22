@@ -6,7 +6,7 @@ const TURN_SPEED := 10.0
 
 var character_inst: Node3D
 var joystick: Control
-var _last_anim := ""
+var anim_name := "Idle"
 
 
 func _physics_process(delta: float) -> void:
@@ -39,8 +39,8 @@ func _physics_process(delta: float) -> void:
 
 
 func _set_anim(clip: String) -> void:
-	if clip == _last_anim:
+	if clip == anim_name:
 		return
-	_last_anim = clip
+	anim_name = clip
 	if character_inst:
 		character_inst.play(clip)

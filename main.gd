@@ -3,9 +3,11 @@ extends Node3D
 const CharacterInstanceScript := preload("res://generated/characters/character_instance.gd")
 const PlayerScript := preload("res://player.gd")
 const JoystickScript := preload("res://joystick.gd")
+const NetClientScript := preload("res://net_client.gd")
+const RemotePlayerScript := preload("res://remote_player.gd")
 
-const PROFILE_PATH := "user://player_profile.json"
-const TAKEN_PATH := "user://taken_usernames.json"
+const CLIENT_ID_PATH := "user://client_id.txt"
+const STATE_SEND_INTERVAL := 0.1
 
 const OUTFIT_NAMES := {
 	"male": ["Casual", "Casual2", "Worker", "Suit", "Beach"],
@@ -27,6 +29,12 @@ enum State { MENU, USERNAME, GENDER, PREVIEW, GAME }
 
 var state: int = State.MENU
 var rng := RandomNumberGenerator.new()
+
+var net: Node
+var client_id := ""
+var saved_profile: Variant = null
+var remote_players := {}
+var _state_send_accum := 0.0
 
 # world nodes
 var menu_pivot: Node3D
@@ -65,14 +73,25 @@ var _bottom_panels: Array = []
 
 func _ready() -> void:
 	rng.randomize()
+	client_id = _load_or_create_client_id()
 	_build_environment()
 	_build_platform()
 	_build_menu_camera()
 	_build_preview_stage()
 	_build_game_camera()
 	_build_ui()
-	_refresh_menu_panel()
 	_set_state(State.MENU)
+
+	net = NetClientScript.new()
+	add_child(net)
+	net.player_joined.connect(_on_net_player_joined)
+	net.player_state.connect(_on_net_player_state)
+	net.player_left.connect(_on_net_player_left)
+	net.roster_received.connect(_on_net_roster_received)
+	net.ensure_connected()
+
+	await net.connection_ready
+	_refresh_menu_panel()
 
 
 func _process(delta: float) -> void:
@@ -86,9 +105,30 @@ func _process(delta: float) -> void:
 				var target := player.global_position + GAME_CAM_OFFSET
 				game_cam.global_position = game_cam.global_position.lerp(target, clamp(delta * 6.0, 0.0, 1.0))
 				game_cam.look_at(player.global_position + Vector3(0, 1.2, 0), Vector3.UP)
+				_state_send_accum += delta
+				if _state_send_accum >= STATE_SEND_INTERVAL:
+					_state_send_accum = 0.0
+					net.send_state(player.global_position.x, player.global_position.y, player.global_position.z, player.rotation.y, player.anim_name)
 	_reposition_bottom_panels()
 	var vp_size := get_viewport().get_visible_rect().size
 	joystick.position = Vector2(40, vp_size.y - joystick.size.y - 40)
+
+
+func _load_or_create_client_id() -> String:
+	if FileAccess.file_exists(CLIENT_ID_PATH):
+		var f := FileAccess.open(CLIENT_ID_PATH, FileAccess.READ)
+		var id := f.get_as_text().strip_edges()
+		f.close()
+		if id.length() > 0:
+			return id
+	var id := "%08x-%04x-%04x-%04x-%08x%04x" % [
+		rng.randi(), rng.randi() & 0xffff, rng.randi() & 0xffff,
+		rng.randi() & 0xffff, rng.randi(), rng.randi() & 0xffff,
+	]
+	var f2 := FileAccess.open(CLIENT_ID_PATH, FileAccess.WRITE)
+	f2.store_string(id)
+	f2.close()
+	return id
 
 
 # ---------- world setup ----------
@@ -345,20 +385,20 @@ func _set_state(s: int) -> void:
 # ---------- menu ----------
 
 func _refresh_menu_panel() -> void:
-	var profile := _load_profile()
-	if profile.is_empty():
-		continue_button.visible = false
-		signed_in_label.visible = false
-	else:
+	continue_button.visible = false
+	signed_in_label.visible = false
+	net.get_profile(client_id)
+	var profile = await net.profile_result
+	saved_profile = profile
+	if profile != null:
 		continue_button.visible = true
 		signed_in_label.visible = true
 		signed_in_label.text = "Signed in as @%s" % profile.get("username", "")
 
 
 func _on_continue_pressed() -> void:
-	var profile := _load_profile()
-	if not profile.is_empty():
-		_enter_game(profile)
+	if saved_profile != null:
+		_enter_game(saved_profile)
 
 
 func _on_new_account_pressed() -> void:
@@ -371,37 +411,16 @@ func _on_new_account_pressed() -> void:
 
 # ---------- username ----------
 
-func _load_taken() -> Array:
-	if not FileAccess.file_exists(TAKEN_PATH):
-		return []
-	var f := FileAccess.open(TAKEN_PATH, FileAccess.READ)
-	var parsed = JSON.parse_string(f.get_as_text())
-	f.close()
-	return parsed if parsed is Array else []
-
-
-func _save_taken(arr: Array) -> void:
-	var f := FileAccess.open(TAKEN_PATH, FileAccess.WRITE)
-	f.store_string(JSON.stringify(arr))
-	f.close()
-
-
-func _is_taken(name: String, taken: Array) -> bool:
-	var lower := name.to_lower()
-	for t in taken:
-		if str(t).to_lower() == lower:
-			return true
-	return false
-
-
 func _on_randomize_username_pressed() -> void:
-	var taken := _load_taken()
-	for i in range(30):
+	for i in range(10):
 		var candidate: String = NAME_POOL[rng.randi_range(0, NAME_POOL.size() - 1)] + str(rng.randi_range(1, 999))
-		if not _is_taken(candidate, taken):
+		net.check_username(candidate)
+		var result = await net.username_result
+		if result[1]:
 			username_edit.text = candidate
 			username_error.text = ""
 			return
+	username_error.text = "Could not find an available name, try again."
 
 
 func _on_username_next_pressed() -> void:
@@ -412,8 +431,10 @@ func _on_username_next_pressed() -> void:
 	if username.length() < 3:
 		username_error.text = "Username must be at least 3 characters."
 		return
-	var taken := _load_taken()
-	if _is_taken(username, taken):
+	username_error.text = "Checking..."
+	net.check_username(username)
+	var result = await net.username_result
+	if not result[1]:
 		username_error.text = "That username is already taken."
 		return
 	pending_username = username
@@ -465,29 +486,46 @@ func _randomize_preview() -> void:
 
 
 func _on_enter_game_pressed() -> void:
-	var taken := _load_taken()
-	if not _is_taken(pending_profile["username"], taken):
-		taken.append(pending_profile["username"])
-		_save_taken(taken)
-	_save_profile(pending_profile)
-	_enter_game(pending_profile)
+	net.create_account(client_id, pending_profile)
+	var result := await _await_account_result()
+	if result.has("error"):
+		username_error.text = result["error"]
+		_set_state(State.USERNAME)
+		return
+	saved_profile = result["profile"]
+	_enter_game(saved_profile)
 
 
-# ---------- profile persistence ----------
+func _await_account_result() -> Dictionary:
+	# Races the two possible outcomes of create_account, since GDScript can't
+	# await on more than one signal at once. A plain bool flag won't do here:
+	# lambdas capture outer locals by value, so mutations inside them would
+	# never be visible to this function's own loop. A Dictionary is captured
+	# by reference, so mutating its contents (not reassigning it) works.
+	var result := {}
 
-func _load_profile() -> Dictionary:
-	if not FileAccess.file_exists(PROFILE_PATH):
-		return {}
-	var f := FileAccess.open(PROFILE_PATH, FileAccess.READ)
-	var parsed = JSON.parse_string(f.get_as_text())
-	f.close()
-	return parsed if parsed is Dictionary else {}
+	var on_created := func(profile):
+		if not result.has("done"):
+			result["done"] = true
+			result["profile"] = profile
 
+	var on_error := func(message):
+		if not result.has("done"):
+			result["done"] = true
+			result["error"] = message
 
-func _save_profile(profile: Dictionary) -> void:
-	var f := FileAccess.open(PROFILE_PATH, FileAccess.WRITE)
-	f.store_string(JSON.stringify(profile))
-	f.close()
+	net.account_created.connect(on_created, CONNECT_ONE_SHOT)
+	net.account_error.connect(on_error, CONNECT_ONE_SHOT)
+
+	while not result.has("done"):
+		await get_tree().process_frame
+
+	if net.account_created.is_connected(on_created):
+		net.account_created.disconnect(on_created)
+	if net.account_error.is_connected(on_error):
+		net.account_error.disconnect(on_error)
+
+	return result
 
 
 # ---------- gameplay ----------
@@ -526,3 +564,43 @@ func _enter_game(profile: Dictionary) -> void:
 	game_cam.look_at(player.global_position + Vector3(0, 1.2, 0), Vector3.UP)
 
 	_set_state(State.GAME)
+	net.join(client_id)
+
+
+# ---------- shared world sync ----------
+
+func _on_net_roster_received(players: Array) -> void:
+	for entry in players:
+		_spawn_remote_player(entry.get("client_id", ""), entry)
+
+
+func _on_net_player_joined(data: Dictionary) -> void:
+	_spawn_remote_player(data.get("client_id", ""), data)
+
+
+func _spawn_remote_player(other_id: String, data: Dictionary) -> void:
+	if other_id == "" or other_id == client_id or remote_players.has(other_id):
+		return
+	var rp := RemotePlayerScript.new()
+	add_child(rp)
+	rp.setup(data.get("profile", {}))
+	rp.global_position = Vector3(data.get("x", 0.0), data.get("y", 0.0), data.get("z", 0.0))
+	rp.rotation.y = data.get("ry", 0.0)
+	rp.update_state(data.get("x", 0.0), data.get("y", 0.0), data.get("z", 0.0), data.get("ry", 0.0), data.get("anim", "Idle"))
+	remote_players[other_id] = rp
+
+
+func _on_net_player_state(data: Dictionary) -> void:
+	var other_id: String = data.get("client_id", "")
+	if not remote_players.has(other_id):
+		return
+	var rp: Node3D = remote_players[other_id]
+	rp.update_state(data.get("x", 0.0), data.get("y", 0.0), data.get("z", 0.0), data.get("ry", 0.0), data.get("anim", "Idle"))
+
+
+func _on_net_player_left(other_id: String) -> void:
+	if not remote_players.has(other_id):
+		return
+	var rp: Node = remote_players[other_id]
+	remote_players.erase(other_id)
+	rp.queue_free()
