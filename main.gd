@@ -181,6 +181,7 @@ func _build_platform() -> void:
 	ground.position = Vector3(0, 0.001, 0)
 	var ground_mat := StandardMaterial3D.new()
 	ground_mat.albedo_texture = load("res://assets/ground/slate_tile.png")
+	ground_mat.albedo_color = Color(0.45, 0.45, 0.45)
 	ground_mat.uv1_scale = Vector3(GROUND_TILE_REPEAT, GROUND_TILE_REPEAT, 1.0)
 	ground_mat.roughness = 0.9
 	ground.material_override = ground_mat
