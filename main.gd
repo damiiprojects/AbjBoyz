@@ -133,6 +133,8 @@ func _process(delta: float) -> void:
 	joystick.position = Vector2(0, vp_size.y * 0.5)
 	joystick.size = Vector2(vp_size.x * 0.6, vp_size.y * 0.5)
 	phone_button.position = Vector2(vp_size.x - phone_button.size.x - 24, vp_size.y - phone_button.size.y - 24)
+	chat_panel.size = chat_panel.get_combined_minimum_size()
+	chat_panel.position = Vector2(vp_size.x - chat_panel.size.x - 24, vp_size.y - chat_panel.size.y - 24)
 
 
 func _load_or_create_client_id() -> String:
@@ -456,15 +458,38 @@ func _build_joystick(layer: CanvasLayer) -> void:
 
 
 func _build_chat_panel(layer: CanvasLayer) -> void:
-	chat_panel = Control.new()
-	chat_panel.position = Vector2(16, 16)
-	chat_panel.custom_minimum_size = Vector2(460, 0)
-	chat_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	chat_panel = PanelContainer.new()
+	var phone_sb := StyleBoxFlat.new()
+	phone_sb.bg_color = Color(0.05, 0.05, 0.07, 0.97)
+	phone_sb.set_corner_radius_all(28)
+	phone_sb.set_border_width_all(3)
+	phone_sb.border_color = Color(0.3, 0.3, 0.34, 1.0)
+	phone_sb.content_margin_left = 16
+	phone_sb.content_margin_right = 16
+	phone_sb.content_margin_top = 14
+	phone_sb.content_margin_bottom = 16
+	chat_panel.add_theme_stylebox_override("panel", phone_sb)
+	chat_panel.custom_minimum_size = Vector2(340, 0)
 	layer.add_child(chat_panel)
 
 	var vbox := VBoxContainer.new()
-	vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vbox.add_theme_constant_override("separation", 10)
 	chat_panel.add_child(vbox)
+
+	var header := HBoxContainer.new()
+	vbox.add_child(header)
+
+	var title := Label.new()
+	title.text = "Chat"
+	title.add_theme_font_size_override("font_size", 24)
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	header.add_child(title)
+
+	var close_button := Button.new()
+	close_button.text = "✕"
+	close_button.custom_minimum_size = Vector2(56, 56)
+	close_button.pressed.connect(_on_phone_button_pressed)
+	header.add_child(close_button)
 
 	var log_bg := PanelContainer.new()
 	var log_sb := StyleBoxFlat.new()
@@ -499,7 +524,16 @@ func _build_chat_panel(layer: CanvasLayer) -> void:
 
 	phone_button = Button.new()
 	phone_button.text = "Chat"
-	phone_button.custom_minimum_size = Vector2(130, 74)
+	var phone_btn_sb := StyleBoxFlat.new()
+	phone_btn_sb.bg_color = Color(0.2, 0.2, 0.22, 0.95)
+	phone_btn_sb.set_corner_radius_all(26)
+	phone_btn_sb.set_border_width_all(3)
+	phone_btn_sb.border_color = Color(0.4, 0.4, 0.45, 1.0)
+	phone_button.add_theme_stylebox_override("normal", phone_btn_sb)
+	var phone_btn_hover := phone_btn_sb.duplicate()
+	phone_btn_hover.bg_color = Color(0.28, 0.28, 0.32, 0.95)
+	phone_button.add_theme_stylebox_override("hover", phone_btn_hover)
+	phone_button.custom_minimum_size = Vector2(96, 150)
 	phone_button.size = phone_button.custom_minimum_size
 	phone_button.pressed.connect(_on_phone_button_pressed)
 	layer.add_child(phone_button)
@@ -517,7 +551,7 @@ func _build_chat_panel(layer: CanvasLayer) -> void:
 	badge_sb.content_margin_bottom = 2
 	badge_bg.add_theme_stylebox_override("panel", badge_sb)
 	badge_bg.add_child(phone_badge)
-	badge_bg.position = Vector2(-10, -14)
+	badge_bg.position = Vector2(66, -10)
 	badge_bg.visible = false
 	phone_button.add_child(badge_bg)
 	phone_button.set_meta("badge_bg", badge_bg)
@@ -706,7 +740,7 @@ func _on_phone_button_pressed() -> void:
 
 func _update_chat_visibility() -> void:
 	chat_panel.visible = state == State.GAME and chat_open
-	phone_button.visible = state == State.GAME
+	phone_button.visible = state == State.GAME and not chat_open
 	var badge_bg: PanelContainer = phone_button.get_meta("badge_bg")
 	badge_bg.visible = chat_unread > 0
 	if chat_unread > 0:
