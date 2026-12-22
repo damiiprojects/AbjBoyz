@@ -1,0 +1,10 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://generated/characters/character_instance.gd" id="1"]
+
+[node name="Girlfriend" type="Node3D"]
+script = ExtResource("1")
+gender = "female"
+outfit_name = "Casual"
+skin_tone_name = "Honey Brown"
+hair_color_name = "Black"

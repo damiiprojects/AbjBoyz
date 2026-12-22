@@ -1,0 +1,46 @@
+extends CharacterBody3D
+
+const SPEED := 4.0
+const GRAVITY := 20.0
+const TURN_SPEED := 10.0
+
+var character_inst: Node3D
+var joystick: Control
+var _last_anim := ""
+
+
+func _physics_process(delta: float) -> void:
+	if not is_on_floor():
+		velocity.y -= GRAVITY * delta
+	else:
+		velocity.y = 0.0
+
+	var input_vec := Vector2.ZERO
+	if joystick:
+		input_vec += joystick.get_axis()
+	input_vec += Vector2(Input.get_axis("ui_left", "ui_right"), Input.get_axis("ui_up", "ui_down"))
+	if input_vec.length() > 1.0:
+		input_vec = input_vec.normalized()
+
+	var move_dir := Vector3(input_vec.x, 0.0, input_vec.y)
+
+	if move_dir.length() > 0.05:
+		velocity.x = move_dir.x * SPEED
+		velocity.z = move_dir.z * SPEED
+		var target_yaw := atan2(move_dir.x, move_dir.z)
+		rotation.y = lerp_angle(rotation.y, target_yaw, TURN_SPEED * delta)
+		_set_anim("Walk")
+	else:
+		velocity.x = 0.0
+		velocity.z = 0.0
+		_set_anim("Idle")
+
+	move_and_slide()
+
+
+func _set_anim(clip: String) -> void:
+	if clip == _last_anim:
+		return
+	_last_anim = clip
+	if character_inst:
+		character_inst.play(clip)

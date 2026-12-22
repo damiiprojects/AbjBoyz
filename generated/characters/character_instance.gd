@@ -1,0 +1,147 @@
+extends Node3D
+class_name CharacterInstance
+
+const RIG_DIRS := {
+	"male": "res://generated/reference/quaternius_modular_men/Separate Skeletal Meshes and Animations/",
+	"female": "res://generated/reference/quaternius_modular_women/Separate Skeletal Meshes and Animations/",
+}
+
+# Folder name on disk differs from the outfit name for a couple of male outfits;
+# every other outfit's folder is named exactly like the outfit.
+const MALE_OUTFIT_FOLDER := {
+	"Casual": "Casual_Hoodie",
+	"Casual2": "Casual_2",
+}
+
+const PARTS := ["Head", "Body", "Legs", "Feet"]
+
+const SKIN_TONES := {
+	"Caramel": Color(0.75, 0.55, 0.40),
+	"Honey Brown": Color(0.65, 0.46, 0.32),
+	"Chestnut": Color(0.55, 0.37, 0.25),
+	"Chocolate": Color(0.42, 0.27, 0.18),
+	"Dark Chocolate": Color(0.30, 0.19, 0.13),
+	"Ebony": Color(0.18, 0.12, 0.09),
+}
+
+const HAIR_COLORS := {
+	"Black": Color(0.05, 0.05, 0.07),
+	"Brown": Color(0.35, 0.2, 0.12),
+	"Blonde": Color(0.85, 0.72, 0.35),
+	"Pink": Color(0.9, 0.5, 0.7),
+	"Blue": Color(0.25, 0.45, 0.85),
+	"Red": Color(0.7, 0.15, 0.15),
+	"Silver": Color(0.8, 0.8, 0.85),
+}
+
+@export var gender := "male"
+@export var outfit_name := "Casual"
+@export var skin_tone_name := "Chocolate"
+@export var hair_color_name := "Black"
+
+var part_insts := {}
+var skeleton: Skeleton3D
+var anim_player: AnimationPlayer
+
+
+func _ready() -> void:
+	build()
+
+
+func build() -> void:
+	for c in get_children():
+		c.queue_free()
+	part_insts.clear()
+	skeleton = null
+	anim_player = null
+
+	var rig_dir: String = RIG_DIRS[gender]
+	var rig_root := (load(rig_dir + "Animations.fbx") as PackedScene).instantiate()
+	add_child(rig_root)
+
+	skeleton = _find_skeleton(rig_root)
+	anim_player = _find_anim_player(rig_root)
+
+	var folder := outfit_name
+	if gender == "male" and MALE_OUTFIT_FOLDER.has(outfit_name):
+		folder = MALE_OUTFIT_FOLDER[outfit_name]
+
+	for part in PARTS:
+		var path := "%s%s/%s_%s.fbx" % [rig_dir, folder, outfit_name, part]
+		var part_root := (load(path) as PackedScene).instantiate()
+		var meshes := _find_all_meshes(part_root)
+		part_insts[part] = meshes
+		for mi in meshes:
+			mi.get_parent().remove_child(mi)
+			mi.owner = null
+			skeleton.add_child(mi)
+			mi.skeleton = NodePath("..")
+		part_root.queue_free()
+
+	_apply_skin_tone()
+	_apply_hair_color()
+
+
+func play(clip: String) -> void:
+	if anim_player == null:
+		return
+	var full := "CharacterArmature|" + clip
+	if anim_player.has_animation(full):
+		anim_player.play(full)
+	elif anim_player.has_animation(clip):
+		anim_player.play(clip)
+
+
+func _find_skeleton(n: Node) -> Skeleton3D:
+	if n is Skeleton3D:
+		return n
+	for c in n.get_children():
+		var f := _find_skeleton(c)
+		if f:
+			return f
+	return null
+
+
+func _find_anim_player(n: Node) -> AnimationPlayer:
+	if n is AnimationPlayer:
+		return n
+	for c in n.get_children():
+		var f := _find_anim_player(c)
+		if f:
+			return f
+	return null
+
+
+func _find_all_meshes(n: Node) -> Array:
+	var out := []
+	if n is MeshInstance3D:
+		out.append(n)
+	for c in n.get_children():
+		out.append_array(_find_all_meshes(c))
+	return out
+
+
+func _tint_surfaces_under(root: Node, keyword: String, color: Color) -> void:
+	if root == null:
+		return
+	if root is MeshInstance3D:
+		var mi: MeshInstance3D = root as MeshInstance3D
+		if mi.mesh:
+			for i in range(mi.mesh.get_surface_count()):
+				var mat: Material = mi.mesh.surface_get_material(i)
+				if mat and keyword.to_lower() in mat.resource_name.to_lower():
+					var dup: Material = mat.duplicate()
+					dup.albedo_color = color
+					mi.set_surface_override_material(i, dup)
+	for c in root.get_children():
+		_tint_surfaces_under(c, keyword, color)
+
+
+func _apply_skin_tone() -> void:
+	_tint_surfaces_under(self, "skin", SKIN_TONES[skin_tone_name])
+
+
+func _apply_hair_color() -> void:
+	if part_insts.has("Head"):
+		for mi in part_insts["Head"]:
+			_tint_surfaces_under(mi, "hair", HAIR_COLORS[hair_color_name])
