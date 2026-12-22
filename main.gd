@@ -871,6 +871,7 @@ func _on_continue_pressed() -> void:
 func _on_new_account_pressed() -> void:
 	client_id = _generate_client_id()
 	_joined_world = false
+	_pending_spawn = null
 	pending_username = ""
 	pending_gender = "male"
 	username_edit.text = ""
