@@ -6,7 +6,7 @@ const TURN_SPEED := 10.0
 
 var character_inst: Node3D
 var joystick: Control
-var anim_name := "Idle"
+var anim_name := ""
 
 
 func _physics_process(delta: float) -> void:
@@ -33,7 +33,7 @@ func _physics_process(delta: float) -> void:
 	else:
 		velocity.x = 0.0
 		velocity.z = 0.0
-		_set_anim("Idle")
+		_set_anim("Idle_Neutral")
 
 	move_and_slide()
 
