@@ -115,7 +115,6 @@ var _bottom_panels: Array = []
 func _ready() -> void:
 	rng.randomize()
 	client_id = _load_or_create_client_id()
-	_build_environment()
 	_build_main_map()
 	_build_char_customization()
 	_build_game_camera()
@@ -197,24 +196,6 @@ func _load_or_create_client_id() -> String:
 
 
 # ---------- world setup ----------
-
-func _build_environment() -> void:
-	var sun := DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-55, -30, 0)
-	sun.light_energy = 1.2
-	sun.shadow_enabled = false
-	add_child(sun)
-
-	var env := Environment.new()
-	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color(0.55, 0.65, 0.75)
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.6, 0.6, 0.65)
-	env.ambient_light_energy = 0.8
-	var world_env := WorldEnvironment.new()
-	world_env.environment = env
-	add_child(world_env)
-
 
 func _find_nodes_of_type(node: Node, type_name: String) -> Array:
 	var result: Array = []

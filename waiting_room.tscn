@@ -9,6 +9,13 @@ size = Vector3(24, 2, 24)
 [sub_resource type="BoxShape3D" id="BoxShape3D_ov8gi"]
 size = Vector3(24, 2, 24)
 
+[sub_resource type="Environment" id="Environment_r7ft4"]
+background_mode = 1
+background_color = Color(0.55, 0.65, 0.75, 1)
+ambient_light_source = 2
+ambient_light_color = Color(0.6, 0.6, 0.65, 1)
+ambient_light_energy = 0.8
+
 [node name="WaitingRoom" type="Node3D" unique_id=1432859497]
 
 [node name="RoomFloor" type="StaticBody3D" parent="." unique_id=1875340503]
@@ -44,3 +51,10 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.6675628, 0, -2.9247837)
 
 [node name="SpawnPoint7" type="Marker3D" parent="SpawnPoints" unique_id=37409179]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.8704695, 0, -2.3454945)
+
+[node name="Sun" type="DirectionalLight3D" parent="." unique_id=276171585]
+transform = Transform3D(0.8660254, 0.40957603, -0.28678823, 0, 0.57357645, 0.81915206, 0.5, -0.7094065, 0.49673176, 0, 0, 0)
+light_energy = 1.2
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="." unique_id=1223493861]
+environment = SubResource("Environment_r7ft4")

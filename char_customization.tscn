@@ -6,6 +6,13 @@ albedo_color = Color(0.3, 0.35, 0.3, 1)
 [sub_resource type="PlaneMesh" id="PlaneMesh_dtjaw"]
 size = Vector2(6, 6)
 
+[sub_resource type="Environment" id="Environment_bcrnw"]
+background_mode = 1
+background_color = Color(0.55, 0.65, 0.75, 1)
+ambient_light_source = 2
+ambient_light_color = Color(0.6, 0.6, 0.65, 1)
+ambient_light_energy = 0.8
+
 [node name="CharCustomization" type="Node3D" unique_id=74818787]
 
 [node name="Ground" type="MeshInstance3D" parent="." unique_id=1229276816]
@@ -18,3 +25,10 @@ mesh = SubResource("PlaneMesh_dtjaw")
 [node name="PreviewCam" type="Camera3D" parent="." unique_id=1649129755]
 transform = Transform3D(1, 0, 0, 0, 0.9992612, 0.03843313, 0, -0.03843313, 0.9992612, 0, 1.1, 2.6)
 fov = 45.0
+
+[node name="Sun" type="DirectionalLight3D" parent="." unique_id=537905780]
+transform = Transform3D(0.8660254, 0.40957603, -0.28678823, 0, 0.57357645, 0.81915206, 0.5, -0.7094065, 0.49673176, 0, 0, 0)
+light_energy = 1.2
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="." unique_id=196696522]
+environment = SubResource("Environment_bcrnw")

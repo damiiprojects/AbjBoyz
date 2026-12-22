@@ -66,6 +66,11 @@ func build() -> void:
 	if gender == "male" and MALE_OUTFIT_FOLDER.has(outfit_name):
 		folder = MALE_OUTFIT_FOLDER[outfit_name]
 
+	if not ResourceLoader.exists("%s%s/%s_Head.fbx" % [rig_dir, folder, outfit_name]):
+		push_warning("CharacterInstance: unknown outfit '%s', falling back to Casual." % outfit_name)
+		outfit_name = "Casual"
+		folder = MALE_OUTFIT_FOLDER.get(outfit_name, outfit_name) if gender == "male" else outfit_name
+
 	for part in PARTS:
 		var path := "%s%s/%s_%s.fbx" % [rig_dir, folder, outfit_name, part]
 		var part_root := (load(path) as PackedScene).instantiate()
@@ -141,10 +146,10 @@ func _tint_surfaces_under(root: Node, keyword: String, color: Color) -> void:
 
 
 func _apply_skin_tone() -> void:
-	_tint_surfaces_under(self, "skin", SKIN_TONES[skin_tone_name])
+	_tint_surfaces_under(self, "skin", SKIN_TONES.get(skin_tone_name, SKIN_TONES["Chocolate"]))
 
 
 func _apply_hair_color() -> void:
 	if part_insts.has("Head"):
 		for mi in part_insts["Head"]:
-			_tint_surfaces_under(mi, "hair", HAIR_COLORS[hair_color_name])
+			_tint_surfaces_under(mi, "hair", HAIR_COLORS.get(hair_color_name, HAIR_COLORS["Black"]))
