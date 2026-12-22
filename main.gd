@@ -43,6 +43,8 @@ var _state_send_accum := 0.0
 var nametags := {}
 var chat_bubbles := {}
 var chat_messages: Array = []
+var chat_open := false
+var chat_unread := 0
 
 # world nodes
 var menu_pivot: Node3D
@@ -69,6 +71,8 @@ var joystick: Control
 var chat_panel: Control
 var chat_log_box: VBoxContainer
 var chat_edit: LineEdit
+var phone_button: Button
+var phone_badge: Label
 
 var continue_button: Button
 var new_account_button: Button
@@ -101,6 +105,7 @@ func _ready() -> void:
 	net.player_left.connect(_on_net_player_left)
 	net.roster_received.connect(_on_net_roster_received)
 	net.chat_received.connect(_on_net_chat_received)
+	net.chat_error.connect(_on_net_chat_error)
 	net.ensure_connected()
 
 	await net.connection_ready
@@ -127,6 +132,7 @@ func _process(delta: float) -> void:
 	var vp_size := get_viewport().get_visible_rect().size
 	joystick.position = Vector2(0, vp_size.y * 0.5)
 	joystick.size = Vector2(vp_size.x * 0.6, vp_size.y * 0.5)
+	phone_button.position = Vector2(vp_size.x - phone_button.size.x - 24, vp_size.y - phone_button.size.y - 24)
 
 
 func _load_or_create_client_id() -> String:
@@ -269,6 +275,7 @@ func _build_ui() -> void:
 	gender_panel.theme = theme
 	preview_panel.theme = theme
 	chat_panel.theme = theme
+	phone_button.theme = theme
 
 
 func _build_theme() -> Theme:
@@ -479,7 +486,7 @@ func _build_chat_panel(layer: CanvasLayer) -> void:
 	vbox.add_child(row)
 
 	chat_edit = LineEdit.new()
-	chat_edit.placeholder_text = "Say something..."
+	chat_edit.placeholder_text = "Say something, or /w name msg..."
 	chat_edit.max_length = 120
 	chat_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	chat_edit.text_submitted.connect(func(_t): _on_chat_send_pressed())
@@ -489,6 +496,33 @@ func _build_chat_panel(layer: CanvasLayer) -> void:
 	send_button.text = "Send"
 	send_button.pressed.connect(_on_chat_send_pressed)
 	row.add_child(send_button)
+
+	phone_button = Button.new()
+	phone_button.text = "Chat"
+	phone_button.custom_minimum_size = Vector2(130, 74)
+	phone_button.size = phone_button.custom_minimum_size
+	phone_button.pressed.connect(_on_phone_button_pressed)
+	layer.add_child(phone_button)
+
+	phone_badge = Label.new()
+	phone_badge.add_theme_color_override("font_color", Color(1, 1, 1))
+	phone_badge.add_theme_font_size_override("font_size", 18)
+	var badge_bg := PanelContainer.new()
+	var badge_sb := StyleBoxFlat.new()
+	badge_sb.bg_color = Color(0.85, 0.15, 0.15, 0.95)
+	badge_sb.set_corner_radius_all(12)
+	badge_sb.content_margin_left = 10
+	badge_sb.content_margin_right = 10
+	badge_sb.content_margin_top = 2
+	badge_sb.content_margin_bottom = 2
+	badge_bg.add_theme_stylebox_override("panel", badge_sb)
+	badge_bg.add_child(phone_badge)
+	badge_bg.position = Vector2(-10, -14)
+	badge_bg.visible = false
+	phone_button.add_child(badge_bg)
+	phone_button.set_meta("badge_bg", badge_bg)
+
+	_update_chat_visibility()
 
 
 func _make_nametag(username: String) -> PanelContainer:
@@ -513,10 +547,10 @@ func _make_nametag(username: String) -> PanelContainer:
 	return panel
 
 
-func _make_chat_bubble(text: String) -> PanelContainer:
+func _make_chat_bubble(text: String, is_dm: bool = false) -> PanelContainer:
 	var panel := PanelContainer.new()
 	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(1, 1, 1, 0.92)
+	sb.bg_color = Color(0.85, 0.55, 1.0, 0.92) if is_dm else Color(1, 1, 1, 0.92)
 	sb.set_corner_radius_all(14)
 	sb.content_margin_left = 18
 	sb.content_margin_right = 18
@@ -585,14 +619,31 @@ func _on_chat_send_pressed() -> void:
 	var text := chat_edit.text.strip_edges()
 	if text.is_empty():
 		return
-	net.send_chat(text)
 	chat_edit.text = ""
 
+	if text.begins_with("/w ") or text.begins_with("/dm "):
+		var rest := text.substr(text.find(" ") + 1)
+		var sp := rest.find(" ")
+		if sp == -1:
+			_append_system_log("Usage: /w username message")
+			return
+		var target_name := rest.substr(0, sp)
+		var body := rest.substr(sp + 1).strip_edges()
+		if body.is_empty():
+			return
+		net.send_chat(body, target_name)
+	else:
+		net.send_chat(text)
 
-func _append_chat_log(username: String, text: String) -> void:
+
+func _append_chat_log(username: String, text: String, scope: String, to: String) -> void:
 	var label := Label.new()
-	label.text = "@%s: %s" % [username, text]
-	label.add_theme_color_override("font_color", Color(1, 1, 1))
+	if scope == "dm":
+		label.text = "✉ @%s → @%s: %s" % [username, to, text]
+		label.add_theme_color_override("font_color", Color(0.85, 0.65, 1.0))
+	else:
+		label.text = "@%s: %s" % [username, text]
+		label.add_theme_color_override("font_color", Color(1, 1, 1))
 	label.add_theme_font_size_override("font_size", 22)
 	label.autowrap_mode = TextServer.AUTOWRAP_WORD
 	chat_log_box.add_child(label)
@@ -601,26 +652,65 @@ func _append_chat_log(username: String, text: String) -> void:
 		var old: Label = chat_messages.pop_front()
 		old.queue_free()
 
+	if not chat_open:
+		chat_unread += 1
+		_update_chat_visibility()
 
-func _show_chat_bubble(id: String, text: String, target: Node3D) -> void:
+
+func _append_system_log(text: String) -> void:
+	var label := Label.new()
+	label.text = text
+	label.add_theme_color_override("font_color", Color(0.7, 0.7, 0.7))
+	label.add_theme_font_size_override("font_size", 20)
+	label.autowrap_mode = TextServer.AUTOWRAP_WORD
+	chat_log_box.add_child(label)
+	chat_messages.append(label)
+	while chat_messages.size() > CHAT_LOG_MAX:
+		var old: Label = chat_messages.pop_front()
+		old.queue_free()
+
+
+func _show_chat_bubble(id: String, text: String, target: Node3D, is_dm: bool = false) -> void:
 	if chat_bubbles.has(id):
 		chat_bubbles[id]["node"].queue_free()
 		chat_bubbles.erase(id)
-	var panel := _make_chat_bubble(text)
+	var panel := _make_chat_bubble(text, is_dm)
 	ui_layer.add_child(panel)
 	chat_bubbles[id] = {"node": panel, "target": target, "timer": CHAT_BUBBLE_DURATION}
 
 
-func _on_net_chat_received(sender_id: String, username: String, text: String) -> void:
-	_append_chat_log(username, text)
-	var id := "__local__" if sender_id == client_id else sender_id
-	var target: Node3D = null
+func _on_net_chat_received(sender_id: String, username: String, text: String, scope: String, to: String) -> void:
+	_append_chat_log(username, text, scope, to)
+	var is_dm := scope == "dm"
+	var bubble_id := "__local__" if sender_id == client_id else sender_id
+	var bubble_target: Node3D = null
 	if sender_id == client_id:
-		target = player
+		bubble_target = player
 	elif remote_players.has(sender_id):
-		target = remote_players[sender_id]
-	if target:
-		_show_chat_bubble(id, text, target)
+		bubble_target = remote_players[sender_id]
+	if bubble_target:
+		_show_chat_bubble(bubble_id, text, bubble_target, is_dm)
+
+
+func _on_net_chat_error(message: String) -> void:
+	_append_system_log("⚠ " + message)
+
+
+func _on_phone_button_pressed() -> void:
+	chat_open = not chat_open
+	if chat_open:
+		chat_unread = 0
+		chat_edit.grab_focus()
+	_update_chat_visibility()
+
+
+func _update_chat_visibility() -> void:
+	chat_panel.visible = state == State.GAME and chat_open
+	phone_button.visible = state == State.GAME
+	var badge_bg: PanelContainer = phone_button.get_meta("badge_bg")
+	badge_bg.visible = chat_unread > 0
+	if chat_unread > 0:
+		phone_badge.text = str(chat_unread) if chat_unread <= 9 else "9+"
 
 
 func _set_state(s: int) -> void:
@@ -630,7 +720,7 @@ func _set_state(s: int) -> void:
 	gender_panel.visible = s == State.GENDER
 	preview_panel.visible = s == State.PREVIEW
 	joystick.visible = s == State.GAME
-	chat_panel.visible = s == State.GAME
+	_update_chat_visibility()
 
 	menu_cam.current = s == State.MENU or s == State.USERNAME or s == State.GENDER
 	preview_cam.current = s == State.PREVIEW

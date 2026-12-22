@@ -185,12 +185,55 @@ function handleState(ws, msg) {
   broadcast({ type: "player_state", client_id: info.client_id, x, y, z, ry, anim }, ws);
 }
 
+const LOCAL_CHAT_RADIUS = 20;
+
 function handleChat(ws, msg) {
   const info = world.get(ws);
   if (!info) return;
   const text = typeof msg.text === "string" ? msg.text.trim().slice(0, 200) : "";
   if (!text) return;
-  broadcast({ type: "chat", client_id: info.client_id, username: info.profile.username, text });
+
+  const to = typeof msg.to === "string" ? msg.to.trim() : "";
+  if (to) {
+    let targetWs = null;
+    for (const [otherWs, otherInfo] of world.entries()) {
+      if (otherInfo.profile.username.toLowerCase() === to.toLowerCase()) {
+        targetWs = otherWs;
+        break;
+      }
+    }
+    if (!targetWs) {
+      send(ws, { type: "chat_error", message: `${to} is not online.` });
+      return;
+    }
+    const payload = {
+      type: "chat",
+      scope: "dm",
+      client_id: info.client_id,
+      username: info.profile.username,
+      to,
+      text,
+    };
+    send(targetWs, payload);
+    send(ws, payload);
+    return;
+  }
+
+  const sx = info.state.x;
+  const sz = info.state.z;
+  for (const [otherWs, otherInfo] of world.entries()) {
+    const dx = otherInfo.state.x - sx;
+    const dz = otherInfo.state.z - sz;
+    if (dx * dx + dz * dz <= LOCAL_CHAT_RADIUS * LOCAL_CHAT_RADIUS) {
+      send(otherWs, {
+        type: "chat",
+        scope: "local",
+        client_id: info.client_id,
+        username: info.profile.username,
+        text,
+      });
+    }
+  }
 }
 
 async function persistPosition(info) {

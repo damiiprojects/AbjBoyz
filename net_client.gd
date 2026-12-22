@@ -14,7 +14,8 @@ signal player_joined(data: Dictionary)
 signal player_state(data: Dictionary)
 signal player_left(client_id: String)
 signal join_error(message: String)
-signal chat_received(client_id: String, username: String, text: String)
+signal chat_received(client_id: String, username: String, text: String, scope: String, to: String)
+signal chat_error(message: String)
 
 var _socket := WebSocketPeer.new()
 var _connected := false
@@ -73,7 +74,9 @@ func _handle_packet(text: String) -> void:
 		"player_left":
 			player_left.emit(msg.get("client_id", ""))
 		"chat":
-			chat_received.emit(msg.get("client_id", ""), msg.get("username", ""), msg.get("text", ""))
+			chat_received.emit(msg.get("client_id", ""), msg.get("username", ""), msg.get("text", ""), msg.get("scope", "local"), msg.get("to", ""))
+		"chat_error":
+			chat_error.emit(msg.get("message", ""))
 
 
 func _send(obj: Dictionary) -> void:
@@ -104,5 +107,8 @@ func send_state(x: float, y: float, z: float, ry: float, anim: String) -> void:
 	_send({"type": "state", "x": x, "y": y, "z": z, "ry": ry, "anim": anim})
 
 
-func send_chat(text: String) -> void:
-	_send({"type": "chat", "text": text})
+func send_chat(text: String, to: String = "") -> void:
+	var payload := {"type": "chat", "text": text}
+	if to != "":
+		payload["to"] = to
+	_send(payload)
