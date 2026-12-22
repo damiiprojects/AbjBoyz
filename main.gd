@@ -569,7 +569,12 @@ func _enter_game(profile: Dictionary) -> void:
 
 # ---------- shared world sync ----------
 
-func _on_net_roster_received(players: Array) -> void:
+func _on_net_roster_received(players: Array, spawn: Variant) -> void:
+	if spawn != null and player:
+		player.global_position = Vector3(spawn.get("x", 0.0), spawn.get("y", 0.0), spawn.get("z", 0.0))
+		player.rotation.y = spawn.get("ry", 0.0)
+		game_cam.global_position = player.global_position + GAME_CAM_OFFSET
+		game_cam.look_at(player.global_position + Vector3(0, 1.2, 0), Vector3.UP)
 	for entry in players:
 		_spawn_remote_player(entry.get("client_id", ""), entry)
 

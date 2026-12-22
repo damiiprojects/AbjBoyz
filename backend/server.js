@@ -154,7 +154,13 @@ async function handleJoin(ws, msg) {
   }
 
   const profile = toProfile(data);
-  const state = { x: 0, y: 0, z: 0, ry: 0, anim: "Idle" };
+  const spawn =
+    data.last_x != null && data.last_y != null && data.last_z != null
+      ? { x: data.last_x, y: data.last_y, z: data.last_z, ry: data.last_ry || 0 }
+      : null;
+  const state = spawn
+    ? { x: spawn.x, y: spawn.y, z: spawn.z, ry: spawn.ry, anim: "Idle" }
+    : { x: 0, y: 0, z: 0, ry: 0, anim: "Idle" };
   world.set(ws, { client_id, profile, state });
 
   const roster = [];
@@ -162,7 +168,7 @@ async function handleJoin(ws, msg) {
     if (otherWs === ws) continue;
     roster.push({ client_id: info.client_id, profile: info.profile, ...info.state });
   }
-  send(ws, { type: "roster", players: roster });
+  send(ws, { type: "roster", players: roster, spawn });
 
   broadcast({ type: "player_joined", client_id, profile, ...state }, ws);
 }
@@ -179,11 +185,21 @@ function handleState(ws, msg) {
   broadcast({ type: "player_state", client_id: info.client_id, x, y, z, ry, anim }, ws);
 }
 
-function handleLeave(ws) {
+async function handleLeave(ws) {
   const info = world.get(ws);
   if (!info) return;
   world.delete(ws);
   broadcast({ type: "player_left", client_id: info.client_id });
+
+  const { x, y, z, ry } = info.state;
+  try {
+    await supabase
+      .from("players")
+      .update({ last_x: x, last_y: y, last_z: z, last_ry: ry })
+      .eq("client_id", info.client_id);
+  } catch (e) {
+    console.error("Failed to persist last position for", info.client_id, e);
+  }
 }
 
 const handlers = {

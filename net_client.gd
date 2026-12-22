@@ -9,7 +9,7 @@ signal username_result(username: String, available: bool)
 signal account_created(profile: Dictionary)
 signal account_error(message: String)
 signal profile_result(profile: Variant)
-signal roster_received(players: Array)
+signal roster_received(players: Array, spawn: Variant)
 signal player_joined(data: Dictionary)
 signal player_state(data: Dictionary)
 signal player_left(client_id: String)
@@ -64,7 +64,7 @@ func _handle_packet(text: String) -> void:
 		"profile":
 			profile_result.emit(msg.get("profile"))
 		"roster":
-			roster_received.emit(msg.get("players", []))
+			roster_received.emit(msg.get("players", []), msg.get("spawn"))
 		"player_joined":
 			player_joined.emit(msg)
 		"player_state":
