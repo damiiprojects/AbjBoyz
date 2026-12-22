@@ -28,5 +28,11 @@ func update_state(x: float, y: float, z: float, ry: float, anim: String) -> void
 
 
 func _process(delta: float) -> void:
-	global_position = global_position.lerp(target_pos, clamp(delta * 10.0, 0.0, 1.0))
-	rotation.y = lerp_angle(rotation.y, target_ry, clamp(delta * 10.0, 0.0, 1.0))
+	# Cap the delta used for smoothing: when a frame stalls (e.g. heavy load from
+	# running multiple game instances at once), an uncapped lerp factor hits 1.0
+	# and the remote player snaps straight to the latest network position instead
+	# of gliding there, which reads as teleporting. Capping it means a stall just
+	# spreads the catch-up over the next few frames instead of snapping in one.
+	var smooth_delta := minf(delta, 0.05)
+	global_position = global_position.lerp(target_pos, clamp(smooth_delta * 10.0, 0.0, 1.0))
+	rotation.y = lerp_angle(rotation.y, target_ry, clamp(smooth_delta * 10.0, 0.0, 1.0))
