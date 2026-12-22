@@ -26,7 +26,7 @@ const ORBIT_SPEED := 0.12
 const TURNTABLE_SPEED := 0.6
 const GAME_CAM_OFFSET := Vector3(0, 12, 9.5)
 const NAMETAG_OFFSET := Vector3(0, 2.1, 0)
-const CHAT_BUBBLE_OFFSET := Vector3(0, 2.55, 0)
+const CHAT_BUBBLE_OFFSET := Vector3(0, 2.85, 0)
 const CHAT_BUBBLE_DURATION := 4.0
 const CHAT_LOG_MAX := 6
 
@@ -125,7 +125,8 @@ func _process(delta: float) -> void:
 				_update_overhead_ui(delta)
 	_reposition_bottom_panels()
 	var vp_size := get_viewport().get_visible_rect().size
-	joystick.position = Vector2(40, vp_size.y - joystick.size.y - 40)
+	joystick.position = Vector2(0, vp_size.y * 0.5)
+	joystick.size = Vector2(vp_size.x * 0.6, vp_size.y * 0.5)
 
 
 func _load_or_create_client_id() -> String:
@@ -262,6 +263,56 @@ func _build_ui() -> void:
 	_build_joystick(layer)
 	_build_chat_panel(layer)
 
+	var theme := _build_theme()
+	menu_panel.theme = theme
+	username_panel.theme = theme
+	gender_panel.theme = theme
+	preview_panel.theme = theme
+	chat_panel.theme = theme
+
+
+func _build_theme() -> Theme:
+	var theme := Theme.new()
+	theme.default_font_size = 30
+
+	var btn_normal := StyleBoxFlat.new()
+	btn_normal.bg_color = Color(0.2, 0.2, 0.22, 0.95)
+	btn_normal.set_corner_radius_all(12)
+	btn_normal.content_margin_left = 28
+	btn_normal.content_margin_right = 28
+	btn_normal.content_margin_top = 18
+	btn_normal.content_margin_bottom = 18
+	theme.set_stylebox("normal", "Button", btn_normal)
+
+	var btn_hover := btn_normal.duplicate()
+	btn_hover.bg_color = Color(0.3, 0.3, 0.33, 0.95)
+	theme.set_stylebox("hover", "Button", btn_hover)
+
+	var btn_pressed := btn_normal.duplicate()
+	btn_pressed.bg_color = Color(0.1, 0.1, 0.12, 0.95)
+	theme.set_stylebox("pressed", "Button", btn_pressed)
+
+	var line_edit_box := StyleBoxFlat.new()
+	line_edit_box.bg_color = Color(0.1, 0.1, 0.11, 0.9)
+	line_edit_box.set_corner_radius_all(10)
+	line_edit_box.content_margin_left = 20
+	line_edit_box.content_margin_right = 20
+	line_edit_box.content_margin_top = 14
+	line_edit_box.content_margin_bottom = 14
+	theme.set_stylebox("normal", "LineEdit", line_edit_box)
+	theme.set_stylebox("focus", "LineEdit", line_edit_box)
+
+	var panel_box := StyleBoxFlat.new()
+	panel_box.bg_color = Color(0.1, 0.1, 0.12, 0.75)
+	panel_box.set_corner_radius_all(14)
+	panel_box.content_margin_left = 26
+	panel_box.content_margin_right = 26
+	panel_box.content_margin_top = 20
+	panel_box.content_margin_bottom = 20
+	theme.set_stylebox("panel", "PanelContainer", panel_box)
+
+	return theme
+
 
 func _anchor_bottom(c: Control) -> void:
 	_bottom_panels.append(c)
@@ -276,7 +327,7 @@ func _reposition_bottom_panels() -> void:
 
 func _build_menu_panel(layer: CanvasLayer) -> void:
 	menu_panel = PanelContainer.new()
-	menu_panel.custom_minimum_size = Vector2(280, 0)
+	menu_panel.custom_minimum_size = Vector2(440, 0)
 	layer.add_child(menu_panel)
 	_anchor_bottom(menu_panel)
 
@@ -300,7 +351,7 @@ func _build_menu_panel(layer: CanvasLayer) -> void:
 
 func _build_username_panel(layer: CanvasLayer) -> void:
 	username_panel = PanelContainer.new()
-	username_panel.custom_minimum_size = Vector2(280, 0)
+	username_panel.custom_minimum_size = Vector2(440, 0)
 	layer.add_child(username_panel)
 	_anchor_bottom(username_panel)
 
@@ -338,7 +389,7 @@ func _build_username_panel(layer: CanvasLayer) -> void:
 
 func _build_gender_panel(layer: CanvasLayer) -> void:
 	gender_panel = PanelContainer.new()
-	gender_panel.custom_minimum_size = Vector2(280, 0)
+	gender_panel.custom_minimum_size = Vector2(440, 0)
 	layer.add_child(gender_panel)
 	_anchor_bottom(gender_panel)
 
@@ -373,7 +424,7 @@ func _build_gender_panel(layer: CanvasLayer) -> void:
 
 func _build_preview_panel(layer: CanvasLayer) -> void:
 	preview_panel = PanelContainer.new()
-	preview_panel.custom_minimum_size = Vector2(280, 0)
+	preview_panel.custom_minimum_size = Vector2(440, 0)
 	layer.add_child(preview_panel)
 	_anchor_bottom(preview_panel)
 
@@ -395,13 +446,12 @@ func _build_joystick(layer: CanvasLayer) -> void:
 	joystick = Control.new()
 	joystick.set_script(JoystickScript)
 	layer.add_child(joystick)
-	joystick.size = joystick.custom_minimum_size
 
 
 func _build_chat_panel(layer: CanvasLayer) -> void:
 	chat_panel = Control.new()
 	chat_panel.position = Vector2(16, 16)
-	chat_panel.custom_minimum_size = Vector2(260, 0)
+	chat_panel.custom_minimum_size = Vector2(460, 0)
 	chat_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(chat_panel)
 
@@ -445,18 +495,18 @@ func _make_nametag(username: String) -> PanelContainer:
 	var panel := PanelContainer.new()
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = Color(0.15, 0.45, 0.95, 0.9)
-	sb.set_corner_radius_all(8)
-	sb.content_margin_left = 10
-	sb.content_margin_right = 10
-	sb.content_margin_top = 2
-	sb.content_margin_bottom = 2
+	sb.set_corner_radius_all(14)
+	sb.content_margin_left = 18
+	sb.content_margin_right = 18
+	sb.content_margin_top = 6
+	sb.content_margin_bottom = 6
 	panel.add_theme_stylebox_override("panel", sb)
 	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 	var label := Label.new()
 	label.text = "@" + username
 	label.add_theme_color_override("font_color", Color(1, 1, 1))
-	label.add_theme_font_size_override("font_size", 15)
+	label.add_theme_font_size_override("font_size", 26)
 	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	panel.add_child(label)
 
@@ -467,18 +517,18 @@ func _make_chat_bubble(text: String) -> PanelContainer:
 	var panel := PanelContainer.new()
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = Color(1, 1, 1, 0.92)
-	sb.set_corner_radius_all(8)
-	sb.content_margin_left = 10
-	sb.content_margin_right = 10
-	sb.content_margin_top = 4
-	sb.content_margin_bottom = 4
+	sb.set_corner_radius_all(14)
+	sb.content_margin_left = 18
+	sb.content_margin_right = 18
+	sb.content_margin_top = 8
+	sb.content_margin_bottom = 8
 	panel.add_theme_stylebox_override("panel", sb)
 	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 	var label := Label.new()
 	label.text = text
 	label.add_theme_color_override("font_color", Color(0.1, 0.1, 0.1))
-	label.add_theme_font_size_override("font_size", 14)
+	label.add_theme_font_size_override("font_size", 24)
 	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	panel.add_child(label)
 
@@ -543,6 +593,7 @@ func _append_chat_log(username: String, text: String) -> void:
 	var label := Label.new()
 	label.text = "@%s: %s" % [username, text]
 	label.add_theme_color_override("font_color", Color(1, 1, 1))
+	label.add_theme_font_size_override("font_size", 22)
 	label.autowrap_mode = TextServer.AUTOWRAP_WORD
 	chat_log_box.add_child(label)
 	chat_messages.append(label)
