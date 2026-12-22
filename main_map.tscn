@@ -7,10 +7,10 @@
 
 [sub_resource type="Environment" id="Environment_dyl4d"]
 background_mode = 1
-background_color = Color(0.3, 0.36, 0.42, 1)
+background_color = Color(0.12, 0.14, 0.17, 1)
 ambient_light_source = 2
 ambient_light_color = Color(0.6, 0.6, 0.65, 1)
-ambient_light_energy = 0.4
+ambient_light_energy = 0.18
 
 [sub_resource type="ConcavePolygonShape3D" id="ConcavePolygonShape3D_km2bi"]
 data = PackedVector3Array(-15, -0.5, 15, -15, -0.5, -15, -15, 0.5, -15, 15, -0.5, -15, -15, -0.5, -15, -15, -0.5, 15, -15, 0.5, -15, -15, -0.5, -15, 15, -0.5, -15, -15, 0.5, -15, -15, 0.5, 15, -15, -0.5, 15, -15, -0.5, 15, -15, 0.5, 15, 15, 0.5, 15, 15, 0.5, 15, -15, 0.5, 15, -15, 0.5, -15, -15, -0.5, 15, 15, -0.5, 15, 15, -0.5, -15, 15, 0.5, 15, 15, -0.5, 15, -15, -0.5, 15, 15, -0.5, -15, 15, -0.5, 15, 15, 0.5, 15, 15, -0.5, -15, 15, 0.5, -15, -15, 0.5, -15, -15, 0.5, -15, 15, 0.5, -15, 15, 0.5, 15, 15, 0.5, 15, 15, 0.5, -15, 15, -0.5, -15)
@@ -31,7 +31,7 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.1, 0)
 
 [node name="Sun" type="DirectionalLight3D" parent="." unique_id=469689122]
 transform = Transform3D(0.071367525, 0.6053779, 0.7927321, -0.8630798, -0.36091563, 0.3533177, 0.49999997, -0.7094065, 0.4967318, 0, 0, 0)
-light_energy = 0.7
+light_energy = 0.35
 
 [node name="WorldEnvironment" type="WorldEnvironment" parent="." unique_id=412981878]
 environment = SubResource("Environment_dyl4d")

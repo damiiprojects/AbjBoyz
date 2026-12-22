@@ -11,10 +11,10 @@ size = Vector3(24, 2, 24)
 
 [sub_resource type="Environment" id="Environment_lo2mv"]
 background_mode = 1
-background_color = Color(0.3, 0.36, 0.42, 1)
+background_color = Color(0.12, 0.14, 0.17, 1)
 ambient_light_source = 2
 ambient_light_color = Color(0.6, 0.6, 0.65, 1)
-ambient_light_energy = 0.4
+ambient_light_energy = 0.18
 
 [node name="GameRoom1" type="Node3D" unique_id=669619185]
 
@@ -54,7 +54,7 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.8704695, 0, -2.3454945)
 
 [node name="Sun" type="DirectionalLight3D" parent="." unique_id=2020507042]
 transform = Transform3D(0.8660254, 0.40957603, -0.28678823, 0, 0.57357645, 0.81915206, 0.5, -0.7094065, 0.49673176, 0, 0, 0)
-light_energy = 0.7
+light_energy = 0.35
 
 [node name="WorldEnvironment" type="WorldEnvironment" parent="." unique_id=1640829783]
 environment = SubResource("Environment_lo2mv")
