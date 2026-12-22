@@ -2,13 +2,15 @@
 
 [ext_resource type="Material" uid="uid://brd76x0sshpo1" path="res://assets/WoodFloor056_1K-JPG/WoodFloor056_1K-JPG.tres" id="1_dyl4d"]
 [ext_resource type="PackedScene" uid="uid://dvuvpam4a675f" path="res://assets/Models/loungeSofa.glb" id="2_km2bi"]
+[ext_resource type="PackedScene" uid="uid://drspyqfkk5hm2" path="res://assets/Models/loungeSofaCorner.glb" id="2_ob7o4"]
+[ext_resource type="PackedScene" uid="uid://b04s4qgk6hbe2" path="res://assets/Models/tableCoffeeGlassSquare.glb" id="4_1ns3a"]
 
 [sub_resource type="Environment" id="Environment_dyl4d"]
 background_mode = 1
-background_color = Color(0.55, 0.65, 0.75, 1)
+background_color = Color(0.3, 0.36, 0.42, 1)
 ambient_light_source = 2
 ambient_light_color = Color(0.6, 0.6, 0.65, 1)
-ambient_light_energy = 0.8
+ambient_light_energy = 0.4
 
 [sub_resource type="ConcavePolygonShape3D" id="ConcavePolygonShape3D_km2bi"]
 data = PackedVector3Array(-15, -0.5, 15, -15, -0.5, -15, -15, 0.5, -15, 15, -0.5, -15, -15, -0.5, -15, -15, -0.5, 15, -15, 0.5, -15, -15, -0.5, -15, 15, -0.5, -15, -15, 0.5, -15, -15, 0.5, 15, -15, -0.5, 15, -15, -0.5, 15, -15, 0.5, 15, 15, 0.5, 15, 15, 0.5, 15, -15, 0.5, 15, -15, 0.5, -15, -15, -0.5, 15, 15, -0.5, 15, 15, -0.5, -15, 15, 0.5, 15, 15, -0.5, 15, -15, -0.5, 15, 15, -0.5, -15, 15, -0.5, 15, 15, 0.5, 15, 15, -0.5, -15, 15, 0.5, -15, -15, 0.5, -15, -15, 0.5, -15, 15, 0.5, -15, 15, 0.5, 15, 15, 0.5, 15, 15, 0.5, -15, 15, -0.5, -15)
@@ -29,7 +31,7 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.1, 0)
 
 [node name="Sun" type="DirectionalLight3D" parent="." unique_id=469689122]
 transform = Transform3D(0.071367525, 0.6053779, 0.7927321, -0.8630798, -0.36091563, 0.3533177, 0.49999997, -0.7094065, 0.4967318, 0, 0, 0)
-light_energy = 1.2
+light_energy = 0.7
 
 [node name="WorldEnvironment" type="WorldEnvironment" parent="." unique_id=412981878]
 environment = SubResource("Environment_dyl4d")
@@ -45,5 +47,14 @@ size = Vector3(30, 1, 30)
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.5, 0)
 shape = SubResource("ConcavePolygonShape3D_km2bi")
 
+[node name="loungeSofaCorner" parent="." unique_id=26502777 instance=ExtResource("2_ob7o4")]
+transform = Transform3D(4.5896957e-07, 0, 3.5, 0, 3.5, 0, -3.5, 0, 4.5896957e-07, -1.4, 0, 6.5)
+
+[node name="loungeSofaCorner2" parent="." unique_id=837788043 instance=ExtResource("2_ob7o4")]
+transform = Transform3D(-1.5298991e-07, 0, -3.5, 0, 3.5, 0, 3.5, 0, -1.5298991e-07, -0.39999998, 0, 7.5)
+
 [node name="loungeSofa" parent="." unique_id=770131121 instance=ExtResource("2_km2bi")]
-transform = Transform3D(5, 0, 0, 0, 5, 0, 0, 0, 5, 2.8084912, 0, 9.619326)
+transform = Transform3D(-2.474874, 0, 2.4748735, 0, 3.5, 0, -2.4748735, 0, -2.474874, -1.501, 0, 10)
+
+[node name="tableCoffeeGlassSquare" parent="." unique_id=942642687 instance=ExtResource("4_1ns3a")]
+transform = Transform3D(4.0305085, 0, -4.0305085, 0, 3, 0, 4.0305085, 0, 4.0305085, 0.094000064, 0, 8.3)

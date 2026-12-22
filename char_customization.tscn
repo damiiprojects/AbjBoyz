@@ -8,10 +8,10 @@ size = Vector2(6, 6)
 
 [sub_resource type="Environment" id="Environment_bcrnw"]
 background_mode = 1
-background_color = Color(0.55, 0.65, 0.75, 1)
+background_color = Color(0.3, 0.36, 0.42, 1)
 ambient_light_source = 2
 ambient_light_color = Color(0.6, 0.6, 0.65, 1)
-ambient_light_energy = 0.8
+ambient_light_energy = 0.4
 
 [node name="CharCustomization" type="Node3D" unique_id=74818787]
 
@@ -28,7 +28,7 @@ fov = 45.0
 
 [node name="Sun" type="DirectionalLight3D" parent="." unique_id=537905780]
 transform = Transform3D(0.8660254, 0.40957603, -0.28678823, 0, 0.57357645, 0.81915206, 0.5, -0.7094065, 0.49673176, 0, 0, 0)
-light_energy = 1.2
+light_energy = 0.7
 
 [node name="WorldEnvironment" type="WorldEnvironment" parent="." unique_id=196696522]
 environment = SubResource("Environment_bcrnw")
