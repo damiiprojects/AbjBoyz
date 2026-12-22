@@ -185,13 +185,21 @@ func _load_or_create_client_id() -> String:
 		f.close()
 		if id.length() > 0:
 			return id
+	return _generate_client_id()
+
+
+# Creates a fresh device identity and persists it as the one this device
+# will use from now on. Used for first boot, and again whenever the player
+# picks "New Account": client_id is the server's unique key per account, so
+# reusing the old one there would just hand back the existing profile.
+func _generate_client_id() -> String:
 	var id := "%08x-%04x-%04x-%04x-%08x%04x" % [
 		rng.randi(), rng.randi() & 0xffff, rng.randi() & 0xffff,
 		rng.randi() & 0xffff, rng.randi(), rng.randi() & 0xffff,
 	]
-	var f2 := FileAccess.open(CLIENT_ID_PATH, FileAccess.WRITE)
-	f2.store_string(id)
-	f2.close()
+	var f := FileAccess.open(CLIENT_ID_PATH, FileAccess.WRITE)
+	f.store_string(id)
+	f.close()
 	return id
 
 
@@ -861,6 +869,8 @@ func _on_continue_pressed() -> void:
 
 
 func _on_new_account_pressed() -> void:
+	client_id = _generate_client_id()
+	_joined_world = false
 	pending_username = ""
 	pending_gender = "male"
 	username_edit.text = ""
