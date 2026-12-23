@@ -33,22 +33,19 @@ sky_material = SubResource("ProceduralSkyMaterial_mm1")
 [sub_resource type="Environment" id="Environment_dyl4d"]
 background_mode = 2
 sky = SubResource("Sky_mm1")
-ambient_light_source = 3
-ambient_light_energy = 0.3
-tonemap_mode = 2
-tonemap_exposure = 0.85
+ambient_light_source = 2
+ambient_light_color = Color(0.68, 0.7, 0.75, 1)
+ambient_light_energy = 0.35
+tonemap_mode = 0
+tonemap_exposure = 0.9
 glow_enabled = false
-glow_intensity = 0.25
-glow_bloom = 0.02
-glow_blend_mode = 2
-glow_hdr_threshold = 1.3
 ssao_enabled = true
 ssao_radius = 1.0
 ssao_intensity = 2.0
 adjustment_enabled = true
 adjustment_brightness = 1.0
-adjustment_contrast = 1.05
-adjustment_saturation = 1.2
+adjustment_contrast = 1.03
+adjustment_saturation = 1.15
 
 [sub_resource type="StandardMaterial3D" id="StandardMaterial3D_nr864"]
 albedo_texture = ExtResource("1_e37sb")
