@@ -94,6 +94,7 @@ var phone_home_view: Control
 var phone_messages_view: Control
 var chat_log_box: VBoxContainer
 var chat_edit: LineEdit
+var phone_button_wrap: VBoxContainer
 var phone_button: Button
 var phone_badge: Label
 var messages_app_badge_bg: PanelContainer
@@ -185,10 +186,11 @@ func _process(delta: float) -> void:
 	var vp_size := get_viewport().get_visible_rect().size
 	joystick.position = Vector2(0, vp_size.y * 0.5)
 	joystick.size = Vector2(vp_size.x * 0.6, vp_size.y * 0.5)
-	phone_button.position = Vector2(vp_size.x - phone_button.size.x - 24, vp_size.y - phone_button.size.y - 24)
-	var pf_size := Vector2(minf(340.0, vp_size.x * 0.85), minf(680.0, vp_size.y * 0.9))
+	phone_button_wrap.size = phone_button_wrap.get_combined_minimum_size()
+	phone_button_wrap.position = Vector2(vp_size.x - phone_button_wrap.size.x - 24, vp_size.y - phone_button_wrap.size.y - 24)
+	var pf_size := Vector2(minf(300.0, vp_size.x * 0.8), minf(600.0, vp_size.y * 0.85))
 	phone_frame.size = pf_size
-	phone_frame.position = (vp_size - pf_size) * 0.5
+	phone_frame.position = Vector2(vp_size.x - pf_size.x - 24, vp_size.y - pf_size.y - 24)
 	invite_panel.size = invite_panel.get_combined_minimum_size()
 	invite_panel.position = Vector2((vp_size.x - invite_panel.size.x) * 0.5, 40)
 	room_panel.size = room_panel.get_combined_minimum_size()
@@ -780,32 +782,56 @@ func _build_phone_ui(layer: CanvasLayer) -> void:
 	send_button.pressed.connect(_on_chat_send_pressed)
 	row.add_child(send_button)
 
-	# ---- small corner icon that opens the phone ----
+	# ---- small corner icon that opens the phone: a dark app-tile button with
+	# a plain phone-outline glyph and a "Phone" label underneath, matching the
+	# other icon-tile buttons used elsewhere in the UI. ----
+	phone_button_wrap = VBoxContainer.new()
+	phone_button_wrap.add_theme_constant_override("separation", 4)
+	phone_button_wrap.alignment = BoxContainer.ALIGNMENT_CENTER
+	layer.add_child(phone_button_wrap)
+
 	phone_button = Button.new()
 	phone_button.text = ""
 	var phone_btn_sb := StyleBoxFlat.new()
-	phone_btn_sb.bg_color = Color(0.08, 0.08, 0.09, 0.95)
+	phone_btn_sb.bg_color = Color(0.1, 0.09, 0.08, 0.9)
 	phone_btn_sb.set_corner_radius_all(16)
-	phone_btn_sb.set_border_width_all(3)
-	phone_btn_sb.border_color = Color(0.4, 0.4, 0.45, 1.0)
 	phone_button.add_theme_stylebox_override("normal", phone_btn_sb)
 	var phone_btn_hover := phone_btn_sb.duplicate()
-	phone_btn_hover.bg_color = Color(0.14, 0.14, 0.16, 0.95)
+	phone_btn_hover.bg_color = Color(0.16, 0.15, 0.14, 0.9)
 	phone_button.add_theme_stylebox_override("hover", phone_btn_hover)
-	phone_button.custom_minimum_size = Vector2(60, 118)
+	phone_button.custom_minimum_size = Vector2(64, 64)
 	phone_button.size = phone_button.custom_minimum_size
 	phone_button.pressed.connect(_on_phone_button_pressed)
-	layer.add_child(phone_button)
+	phone_button_wrap.add_child(phone_button)
 
-	var phone_btn_screen := Panel.new()
-	phone_btn_screen.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	phone_btn_screen.position = Vector2(8, 14)
-	phone_btn_screen.size = Vector2(44, 90)
-	var phone_btn_screen_sb := StyleBoxFlat.new()
-	phone_btn_screen_sb.bg_color = Color(0.2, 0.55, 0.95, 0.9)
-	phone_btn_screen_sb.set_corner_radius_all(8)
-	phone_btn_screen.add_theme_stylebox_override("panel", phone_btn_screen_sb)
-	phone_button.add_child(phone_btn_screen)
+	var phone_icon_body := Panel.new()
+	phone_icon_body.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	phone_icon_body.position = Vector2(21, 13)
+	phone_icon_body.size = Vector2(22, 38)
+	var phone_icon_sb := StyleBoxFlat.new()
+	phone_icon_sb.bg_color = Color(0, 0, 0, 0)
+	phone_icon_sb.set_border_width_all(3)
+	phone_icon_sb.border_color = Color(1, 1, 1, 0.95)
+	phone_icon_sb.set_corner_radius_all(6)
+	phone_icon_body.add_theme_stylebox_override("panel", phone_icon_sb)
+	phone_button.add_child(phone_icon_body)
+
+	var phone_icon_home := Panel.new()
+	phone_icon_home.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	phone_icon_home.position = Vector2(30, 43)
+	phone_icon_home.size = Vector2(4, 4)
+	var phone_icon_home_sb := StyleBoxFlat.new()
+	phone_icon_home_sb.bg_color = Color(1, 1, 1, 0.95)
+	phone_icon_home_sb.set_corner_radius_all(2)
+	phone_icon_home.add_theme_stylebox_override("panel", phone_icon_home_sb)
+	phone_button.add_child(phone_icon_home)
+
+	var phone_tile_label := Label.new()
+	phone_tile_label.text = "Phone"
+	phone_tile_label.add_theme_font_size_override("font_size", 14)
+	phone_tile_label.add_theme_color_override("font_color", Color(0.85, 0.85, 0.85))
+	phone_tile_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	phone_button_wrap.add_child(phone_tile_label)
 
 	phone_badge = Label.new()
 	phone_badge.add_theme_color_override("font_color", Color(1, 1, 1))
@@ -820,7 +846,7 @@ func _build_phone_ui(layer: CanvasLayer) -> void:
 	badge_sb.content_margin_bottom = 1
 	badge_bg.add_theme_stylebox_override("panel", badge_sb)
 	badge_bg.add_child(phone_badge)
-	badge_bg.position = Vector2(34, -8)
+	badge_bg.position = Vector2(46, -8)
 	badge_bg.visible = false
 	phone_button.add_child(badge_bg)
 	phone_button.set_meta("badge_bg", badge_bg)
@@ -1091,7 +1117,7 @@ func _on_messages_back_pressed() -> void:
 
 func _update_phone_visibility() -> void:
 	phone_overlay.visible = state == State.GAME and phone_open
-	phone_button.visible = state == State.GAME and not phone_open
+	phone_button_wrap.visible = state == State.GAME and not phone_open
 	var badge_bg: PanelContainer = phone_button.get_meta("badge_bg")
 	badge_bg.visible = chat_unread > 0
 	if chat_unread > 0:
