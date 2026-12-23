@@ -30,6 +30,9 @@ const GAME_CAM_OFFSET := Vector3(0, 12, 9.5)
 const CAM_ZOOM_MIN := 0.55
 const CAM_ZOOM_MAX := 2.0
 const CAM_ZOOM_WHEEL_STEP := 0.1
+const PHONE_CORNER_RADIUS := 54
+const PHONE_BEZEL_PX := 10
+const PHONE_ASPECT := 2.15
 const NAMETAG_OFFSET := Vector3(0, 2.1, 0)
 const CHAT_BUBBLE_OFFSET := Vector3(0, 2.85, 0)
 const CHAT_BUBBLE_DURATION := 4.0
@@ -188,14 +191,14 @@ func _process(delta: float) -> void:
 	joystick.size = Vector2(vp_size.x * 0.6, vp_size.y * 0.5)
 	phone_button_wrap.size = phone_button_wrap.get_combined_minimum_size()
 	phone_button_wrap.position = Vector2(vp_size.x - phone_button_wrap.size.x - 24, vp_size.y - phone_button_wrap.size.y - 24)
-	# phone_frame.png is 960x1920 (1:2); keep that aspect ratio exactly so the
-	# art never looks stretched, however tall or wide the viewport is.
-	var pf_h := minf(600.0, vp_size.y * 0.85)
-	var pf_w := minf(300.0, vp_size.x * 0.8)
-	if pf_w * 2.0 > pf_h:
-		pf_w = pf_h * 0.5
+	# Keep a modern phone's aspect ratio (~9:19.5) exactly, however tall or
+	# wide the viewport is, so the bezel never looks stretched.
+	var pf_h := minf(760.0, vp_size.y * 0.92)
+	var pf_w := minf(360.0, vp_size.x * 0.85)
+	if pf_w * PHONE_ASPECT > pf_h:
+		pf_w = pf_h / PHONE_ASPECT
 	else:
-		pf_h = pf_w * 2.0
+		pf_h = pf_w * PHONE_ASPECT
 	var pf_size := Vector2(pf_w, pf_h)
 	phone_frame.size = pf_size
 	phone_frame.position = Vector2(vp_size.x - pf_size.x - 24, vp_size.y - pf_size.y - 24)
@@ -624,26 +627,32 @@ func _build_phone_ui(layer: CanvasLayer) -> void:
 	phone_frame.mouse_filter = Control.MOUSE_FILTER_STOP
 	phone_overlay.add_child(phone_frame)
 
-	# Real phone mockup art (assets/ui/phone_frame.png, Pixabay Content
-	# License — free for commercial use, no attribution required) instead of
-	# a hand-drawn bezel. Its screen cutout and home button were measured in
-	# pixels (image is 960x1920) and are used below as anchor fractions, so
-	# phone_frame can be resized freely and everything still lines up.
-	var frame_art := TextureRect.new()
-	frame_art.set_anchors_preset(Control.PRESET_FULL_RECT)
-	frame_art.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	frame_art.texture = preload("res://assets/ui/phone_frame.png")
-	frame_art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	frame_art.stretch_mode = TextureRect.STRETCH_SCALE
-	phone_frame.add_child(frame_art)
+	# A modern, edge-to-edge bezel: thin uniform rim, no physical home
+	# button, a dynamic-island-style camera pill, and a home-indicator bar.
+	# The bezel's and screen's corner radii are set BEZEL_PX apart so they
+	# nest exactly (no gap/mismatch at the rounded corners).
+	var bezel := Panel.new()
+	bezel.set_anchors_preset(Control.PRESET_FULL_RECT)
+	bezel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var bezel_sb := StyleBoxFlat.new()
+	bezel_sb.bg_color = Color(0.05, 0.05, 0.06, 1.0)
+	bezel_sb.set_corner_radius_all(PHONE_CORNER_RADIUS)
+	bezel_sb.set_border_width_all(2)
+	bezel_sb.border_color = Color(0.32, 0.32, 0.36, 1.0)
+	bezel_sb.shadow_size = 24
+	bezel_sb.shadow_color = Color(0, 0, 0, 0.45)
+	bezel.add_theme_stylebox_override("panel", bezel_sb)
+	phone_frame.add_child(bezel)
 
 	phone_screen = PanelContainer.new()
-	phone_screen.anchor_left = 66.0 / 960.0
-	phone_screen.anchor_top = 208.0 / 1920.0
-	phone_screen.anchor_right = 898.0 / 960.0
-	phone_screen.anchor_bottom = 1812.0 / 1920.0
+	phone_screen.set_anchors_preset(Control.PRESET_FULL_RECT)
+	phone_screen.offset_left = PHONE_BEZEL_PX
+	phone_screen.offset_top = PHONE_BEZEL_PX
+	phone_screen.offset_right = -PHONE_BEZEL_PX
+	phone_screen.offset_bottom = -PHONE_BEZEL_PX
 	var screen_sb := StyleBoxFlat.new()
 	screen_sb.bg_color = Color(0.08, 0.08, 0.1, 1.0)
+	screen_sb.set_corner_radius_all(PHONE_CORNER_RADIUS - PHONE_BEZEL_PX)
 	screen_sb.content_margin_left = 0
 	screen_sb.content_margin_right = 0
 	screen_sb.content_margin_top = 0
@@ -652,20 +661,42 @@ func _build_phone_ui(layer: CanvasLayer) -> void:
 	phone_screen.clip_contents = true
 	phone_frame.add_child(phone_screen)
 
-	# The image's physical home button, made tappable to close the phone.
-	var home_button_tap := Button.new()
-	home_button_tap.flat = true
-	home_button_tap.focus_mode = Control.FOCUS_NONE
-	home_button_tap.anchor_left = 0.42
-	home_button_tap.anchor_right = 0.58
-	home_button_tap.anchor_top = 0.945
-	home_button_tap.anchor_bottom = 1.0
-	home_button_tap.add_theme_stylebox_override("normal", overlay_empty)
-	home_button_tap.add_theme_stylebox_override("hover", overlay_empty)
-	home_button_tap.add_theme_stylebox_override("pressed", overlay_empty)
-	home_button_tap.add_theme_stylebox_override("focus", overlay_empty)
-	home_button_tap.pressed.connect(_close_phone)
-	phone_frame.add_child(home_button_tap)
+	var island := Panel.new()
+	island.anchor_left = 0.5
+	island.anchor_right = 0.5
+	island.anchor_top = 0.0
+	island.anchor_bottom = 0.0
+	island.offset_left = -46
+	island.offset_right = 46
+	island.offset_top = PHONE_BEZEL_PX + 10
+	island.offset_bottom = PHONE_BEZEL_PX + 34
+	island.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var island_sb := StyleBoxFlat.new()
+	island_sb.bg_color = Color(0.02, 0.02, 0.03, 1.0)
+	island_sb.set_corner_radius_all(12)
+	island.add_theme_stylebox_override("panel", island_sb)
+	phone_frame.add_child(island)
+
+	var home_indicator := Button.new()
+	home_indicator.flat = true
+	home_indicator.focus_mode = Control.FOCUS_NONE
+	home_indicator.anchor_left = 0.5
+	home_indicator.anchor_right = 0.5
+	home_indicator.anchor_top = 1.0
+	home_indicator.anchor_bottom = 1.0
+	home_indicator.offset_left = -56
+	home_indicator.offset_right = 56
+	home_indicator.offset_top = -(PHONE_BEZEL_PX + 22)
+	home_indicator.offset_bottom = -(PHONE_BEZEL_PX + 10)
+	var indicator_sb := StyleBoxFlat.new()
+	indicator_sb.bg_color = Color(0.85, 0.85, 0.88, 0.85)
+	indicator_sb.set_corner_radius_all(4)
+	home_indicator.add_theme_stylebox_override("normal", indicator_sb)
+	home_indicator.add_theme_stylebox_override("hover", indicator_sb)
+	home_indicator.add_theme_stylebox_override("pressed", indicator_sb)
+	home_indicator.add_theme_stylebox_override("focus", overlay_empty)
+	home_indicator.pressed.connect(_close_phone)
+	phone_frame.add_child(home_indicator)
 
 	# ---- home screen ----
 	phone_home_view = MarginContainer.new()
