@@ -188,7 +188,15 @@ func _process(delta: float) -> void:
 	joystick.size = Vector2(vp_size.x * 0.6, vp_size.y * 0.5)
 	phone_button_wrap.size = phone_button_wrap.get_combined_minimum_size()
 	phone_button_wrap.position = Vector2(vp_size.x - phone_button_wrap.size.x - 24, vp_size.y - phone_button_wrap.size.y - 24)
-	var pf_size := Vector2(minf(300.0, vp_size.x * 0.8), minf(600.0, vp_size.y * 0.85))
+	# phone_frame.png is 960x1920 (1:2); keep that aspect ratio exactly so the
+	# art never looks stretched, however tall or wide the viewport is.
+	var pf_h := minf(600.0, vp_size.y * 0.85)
+	var pf_w := minf(300.0, vp_size.x * 0.8)
+	if pf_w * 2.0 > pf_h:
+		pf_w = pf_h * 0.5
+	else:
+		pf_h = pf_w * 2.0
+	var pf_size := Vector2(pf_w, pf_h)
 	phone_frame.size = pf_size
 	phone_frame.position = Vector2(vp_size.x - pf_size.x - 24, vp_size.y - pf_size.y - 24)
 	invite_panel.size = invite_panel.get_combined_minimum_size()
@@ -616,29 +624,26 @@ func _build_phone_ui(layer: CanvasLayer) -> void:
 	phone_frame.mouse_filter = Control.MOUSE_FILTER_STOP
 	phone_overlay.add_child(phone_frame)
 
-	var bezel := Panel.new()
-	bezel.set_anchors_preset(Control.PRESET_FULL_RECT)
-	bezel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var bezel_sb := StyleBoxFlat.new()
-	bezel_sb.bg_color = Color(0.07, 0.07, 0.08, 1.0)
-	bezel_sb.set_corner_radius_all(42)
-	bezel_sb.set_border_width_all(8)
-	bezel_sb.border_color = Color(0.24, 0.24, 0.27, 1.0)
-	bezel.add_theme_stylebox_override("panel", bezel_sb)
-	phone_frame.add_child(bezel)
+	# Real phone mockup art (assets/ui/phone_frame.png, Pixabay Content
+	# License — free for commercial use, no attribution required) instead of
+	# a hand-drawn bezel. Its screen cutout and home button were measured in
+	# pixels (image is 960x1920) and are used below as anchor fractions, so
+	# phone_frame can be resized freely and everything still lines up.
+	var frame_art := TextureRect.new()
+	frame_art.set_anchors_preset(Control.PRESET_FULL_RECT)
+	frame_art.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	frame_art.texture = preload("res://assets/ui/phone_frame.png")
+	frame_art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	frame_art.stretch_mode = TextureRect.STRETCH_SCALE
+	phone_frame.add_child(frame_art)
 
 	phone_screen = PanelContainer.new()
-	phone_screen.anchor_left = 0.0
-	phone_screen.anchor_top = 0.065
-	phone_screen.anchor_right = 1.0
-	phone_screen.anchor_bottom = 1.0
-	phone_screen.offset_left = 14
-	phone_screen.offset_top = 0
-	phone_screen.offset_right = -14
-	phone_screen.offset_bottom = -14
+	phone_screen.anchor_left = 66.0 / 960.0
+	phone_screen.anchor_top = 208.0 / 1920.0
+	phone_screen.anchor_right = 898.0 / 960.0
+	phone_screen.anchor_bottom = 1812.0 / 1920.0
 	var screen_sb := StyleBoxFlat.new()
 	screen_sb.bg_color = Color(0.08, 0.08, 0.1, 1.0)
-	screen_sb.set_corner_radius_all(32)
 	screen_sb.content_margin_left = 0
 	screen_sb.content_margin_right = 0
 	screen_sb.content_margin_top = 0
@@ -647,42 +652,20 @@ func _build_phone_ui(layer: CanvasLayer) -> void:
 	phone_screen.clip_contents = true
 	phone_frame.add_child(phone_screen)
 
-	var notch := Panel.new()
-	notch.anchor_left = 0.5
-	notch.anchor_right = 0.5
-	notch.anchor_top = 0.0
-	notch.anchor_bottom = 0.0
-	notch.offset_left = -40
-	notch.offset_right = 40
-	notch.offset_top = 10
-	notch.offset_bottom = 32
-	notch.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var notch_sb := StyleBoxFlat.new()
-	notch_sb.bg_color = Color(0.03, 0.03, 0.04, 1.0)
-	notch_sb.set_corner_radius_all(10)
-	notch.add_theme_stylebox_override("panel", notch_sb)
-	phone_frame.add_child(notch)
-
-	var home_bar := Button.new()
-	home_bar.flat = true
-	home_bar.focus_mode = Control.FOCUS_NONE
-	home_bar.anchor_left = 0.5
-	home_bar.anchor_right = 0.5
-	home_bar.anchor_top = 1.0
-	home_bar.anchor_bottom = 1.0
-	home_bar.offset_left = -60
-	home_bar.offset_right = 60
-	home_bar.offset_top = -18
-	home_bar.offset_bottom = -8
-	var bar_sb := StyleBoxFlat.new()
-	bar_sb.bg_color = Color(0.55, 0.55, 0.6, 0.8)
-	bar_sb.set_corner_radius_all(4)
-	home_bar.add_theme_stylebox_override("normal", bar_sb)
-	home_bar.add_theme_stylebox_override("hover", bar_sb)
-	home_bar.add_theme_stylebox_override("pressed", bar_sb)
-	home_bar.add_theme_stylebox_override("focus", overlay_empty)
-	home_bar.pressed.connect(_close_phone)
-	phone_frame.add_child(home_bar)
+	# The image's physical home button, made tappable to close the phone.
+	var home_button_tap := Button.new()
+	home_button_tap.flat = true
+	home_button_tap.focus_mode = Control.FOCUS_NONE
+	home_button_tap.anchor_left = 0.42
+	home_button_tap.anchor_right = 0.58
+	home_button_tap.anchor_top = 0.945
+	home_button_tap.anchor_bottom = 1.0
+	home_button_tap.add_theme_stylebox_override("normal", overlay_empty)
+	home_button_tap.add_theme_stylebox_override("hover", overlay_empty)
+	home_button_tap.add_theme_stylebox_override("pressed", overlay_empty)
+	home_button_tap.add_theme_stylebox_override("focus", overlay_empty)
+	home_button_tap.pressed.connect(_close_phone)
+	phone_frame.add_child(home_button_tap)
 
 	# ---- home screen ----
 	phone_home_view = MarginContainer.new()
