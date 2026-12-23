@@ -27,6 +27,9 @@ const NAME_POOL := [
 const ORBIT_SPEED := 0.12
 const TURNTABLE_SPEED := 0.6
 const GAME_CAM_OFFSET := Vector3(0, 12, 9.5)
+const CAM_ZOOM_MIN := 0.55
+const CAM_ZOOM_MAX := 2.0
+const CAM_ZOOM_WHEEL_STEP := 0.1
 const NAMETAG_OFFSET := Vector3(0, 2.1, 0)
 const CHAT_BUBBLE_OFFSET := Vector3(0, 2.85, 0)
 const CHAT_BUBBLE_DURATION := 4.0
@@ -64,6 +67,14 @@ var game_cam: Camera3D
 var player: CharacterBody3D
 var ui_layer: CanvasLayer
 
+# camera zoom: how far the game camera sits from the player, as a multiplier
+# on GAME_CAM_OFFSET; driven by pinch gestures (touch) or the scroll wheel
+# (desktop).
+var cam_zoom := 1.0
+var _pinch_touches := {}
+var _pinch_start_distance := 0.0
+var _pinch_start_zoom := 1.0
+
 # pending signup state
 var pending_username := ""
 var pending_gender := "male"
@@ -75,11 +86,18 @@ var username_panel: Control
 var gender_panel: Control
 var preview_panel: Control
 var joystick: Control
-var chat_panel: Control
+var phone_open := false
+var phone_overlay: Control
+var phone_frame: Control
+var phone_screen: PanelContainer
+var phone_home_view: Control
+var phone_messages_view: Control
 var chat_log_box: VBoxContainer
 var chat_edit: LineEdit
 var phone_button: Button
 var phone_badge: Label
+var messages_app_badge_bg: PanelContainer
+var messages_app_badge: Label
 
 var continue_button: Button
 var new_account_button: Button
@@ -146,7 +164,7 @@ func _process(delta: float) -> void:
 			preview_pivot.rotate_y(delta * TURNTABLE_SPEED)
 		State.GAME:
 			if player:
-				var target := player.global_position + GAME_CAM_OFFSET
+				var target := player.global_position + GAME_CAM_OFFSET * cam_zoom
 				game_cam.global_position = game_cam.global_position.lerp(target, clamp(delta * 6.0, 0.0, 1.0))
 				game_cam.look_at(player.global_position + Vector3(0, 1.2, 0), Vector3.UP)
 				_state_send_accum += delta
@@ -168,12 +186,49 @@ func _process(delta: float) -> void:
 	joystick.position = Vector2(0, vp_size.y * 0.5)
 	joystick.size = Vector2(vp_size.x * 0.6, vp_size.y * 0.5)
 	phone_button.position = Vector2(vp_size.x - phone_button.size.x - 24, vp_size.y - phone_button.size.y - 24)
-	chat_panel.size = chat_panel.get_combined_minimum_size()
-	chat_panel.position = Vector2(vp_size.x - chat_panel.size.x - 24, vp_size.y - chat_panel.size.y - 24)
+	var pf_size := Vector2(minf(340.0, vp_size.x * 0.85), minf(680.0, vp_size.y * 0.9))
+	phone_frame.size = pf_size
+	phone_frame.position = (vp_size - pf_size) * 0.5
 	invite_panel.size = invite_panel.get_combined_minimum_size()
 	invite_panel.position = Vector2((vp_size.x - invite_panel.size.x) * 0.5, 40)
 	room_panel.size = room_panel.get_combined_minimum_size()
 	room_panel.position = Vector2((vp_size.x - room_panel.size.x) * 0.5, 40)
+
+
+# ---------- camera zoom (pinch / scroll wheel) ----------
+
+func _input(event: InputEvent) -> void:
+	if state != State.GAME or phone_open:
+		return
+	if event is InputEventScreenTouch:
+		var t := event as InputEventScreenTouch
+		if t.pressed:
+			_pinch_touches[t.index] = t.position
+			if _pinch_touches.size() == 2:
+				_pinch_start_distance = _pinch_touch_distance()
+				_pinch_start_zoom = cam_zoom
+		else:
+			_pinch_touches.erase(t.index)
+	elif event is InputEventScreenDrag:
+		var d := event as InputEventScreenDrag
+		if _pinch_touches.has(d.index):
+			_pinch_touches[d.index] = d.position
+			if _pinch_touches.size() == 2 and _pinch_start_distance > 0.0:
+				var ratio := _pinch_start_distance / maxf(_pinch_touch_distance(), 1.0)
+				cam_zoom = clampf(_pinch_start_zoom * ratio, CAM_ZOOM_MIN, CAM_ZOOM_MAX)
+	elif event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_UP:
+			cam_zoom = clampf(cam_zoom - CAM_ZOOM_WHEEL_STEP, CAM_ZOOM_MIN, CAM_ZOOM_MAX)
+		elif mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			cam_zoom = clampf(cam_zoom + CAM_ZOOM_WHEEL_STEP, CAM_ZOOM_MIN, CAM_ZOOM_MAX)
+
+
+func _pinch_touch_distance() -> float:
+	var positions: Array = _pinch_touches.values()
+	if positions.size() < 2:
+		return 0.0
+	return (positions[0] as Vector2).distance_to(positions[1] as Vector2)
 
 
 func _load_or_create_client_id() -> String:
@@ -286,7 +341,7 @@ func _build_ui() -> void:
 	_build_gender_panel(layer)
 	_build_preview_panel(layer)
 	_build_joystick(layer)
-	_build_chat_panel(layer)
+	_build_phone_ui(layer)
 	_build_invite_panel(layer)
 	_build_room_panel(layer)
 
@@ -295,7 +350,7 @@ func _build_ui() -> void:
 	username_panel.theme = theme
 	gender_panel.theme = theme
 	preview_panel.theme = theme
-	chat_panel.theme = theme
+	phone_overlay.theme = theme
 	phone_button.theme = theme
 	invite_panel.theme = theme
 	room_panel.theme = theme
@@ -536,58 +591,182 @@ func _build_joystick(layer: CanvasLayer) -> void:
 	layer.add_child(joystick)
 
 
-func _build_chat_panel(layer: CanvasLayer) -> void:
-	chat_panel = PanelContainer.new()
-	var phone_sb := StyleBoxFlat.new()
-	phone_sb.bg_color = Color(0.05, 0.05, 0.07, 0.97)
-	phone_sb.set_corner_radius_all(28)
-	phone_sb.set_border_width_all(3)
-	phone_sb.border_color = Color(0.3, 0.3, 0.34, 1.0)
-	phone_sb.content_margin_left = 16
-	phone_sb.content_margin_right = 16
-	phone_sb.content_margin_top = 14
-	phone_sb.content_margin_bottom = 16
-	chat_panel.add_theme_stylebox_override("panel", phone_sb)
-	chat_panel.custom_minimum_size = Vector2(340, 0)
-	layer.add_child(chat_panel)
+# Builds the in-game phone: a small corner icon (phone_button) that opens a
+# full phone mockup (phone_frame) with a home screen of app icons. Only the
+# Messages app does anything right now; the rest are shown greyed out/
+# disabled so the phone reads as a real device rather than a single chat box.
+func _build_phone_ui(layer: CanvasLayer) -> void:
+	phone_overlay = Button.new()
+	phone_overlay.flat = true
+	phone_overlay.focus_mode = Control.FOCUS_NONE
+	phone_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+	var overlay_sb := StyleBoxFlat.new()
+	overlay_sb.bg_color = Color(0, 0, 0, 0.55)
+	var overlay_empty := StyleBoxEmpty.new()
+	phone_overlay.add_theme_stylebox_override("normal", overlay_sb)
+	phone_overlay.add_theme_stylebox_override("hover", overlay_sb)
+	phone_overlay.add_theme_stylebox_override("pressed", overlay_sb)
+	phone_overlay.add_theme_stylebox_override("focus", overlay_empty)
+	phone_overlay.pressed.connect(_close_phone)
+	layer.add_child(phone_overlay)
 
-	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 10)
-	chat_panel.add_child(vbox)
+	phone_frame = Control.new()
+	phone_frame.mouse_filter = Control.MOUSE_FILTER_STOP
+	phone_overlay.add_child(phone_frame)
+
+	var bezel := Panel.new()
+	bezel.set_anchors_preset(Control.PRESET_FULL_RECT)
+	bezel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var bezel_sb := StyleBoxFlat.new()
+	bezel_sb.bg_color = Color(0.07, 0.07, 0.08, 1.0)
+	bezel_sb.set_corner_radius_all(42)
+	bezel_sb.set_border_width_all(8)
+	bezel_sb.border_color = Color(0.24, 0.24, 0.27, 1.0)
+	bezel.add_theme_stylebox_override("panel", bezel_sb)
+	phone_frame.add_child(bezel)
+
+	phone_screen = PanelContainer.new()
+	phone_screen.anchor_left = 0.0
+	phone_screen.anchor_top = 0.065
+	phone_screen.anchor_right = 1.0
+	phone_screen.anchor_bottom = 1.0
+	phone_screen.offset_left = 14
+	phone_screen.offset_top = 0
+	phone_screen.offset_right = -14
+	phone_screen.offset_bottom = -14
+	var screen_sb := StyleBoxFlat.new()
+	screen_sb.bg_color = Color(0.08, 0.08, 0.1, 1.0)
+	screen_sb.set_corner_radius_all(32)
+	screen_sb.content_margin_left = 0
+	screen_sb.content_margin_right = 0
+	screen_sb.content_margin_top = 0
+	screen_sb.content_margin_bottom = 0
+	phone_screen.add_theme_stylebox_override("panel", screen_sb)
+	phone_screen.clip_contents = true
+	phone_frame.add_child(phone_screen)
+
+	var notch := Panel.new()
+	notch.anchor_left = 0.5
+	notch.anchor_right = 0.5
+	notch.anchor_top = 0.0
+	notch.anchor_bottom = 0.0
+	notch.offset_left = -40
+	notch.offset_right = 40
+	notch.offset_top = 10
+	notch.offset_bottom = 32
+	notch.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var notch_sb := StyleBoxFlat.new()
+	notch_sb.bg_color = Color(0.03, 0.03, 0.04, 1.0)
+	notch_sb.set_corner_radius_all(10)
+	notch.add_theme_stylebox_override("panel", notch_sb)
+	phone_frame.add_child(notch)
+
+	var home_bar := Button.new()
+	home_bar.flat = true
+	home_bar.focus_mode = Control.FOCUS_NONE
+	home_bar.anchor_left = 0.5
+	home_bar.anchor_right = 0.5
+	home_bar.anchor_top = 1.0
+	home_bar.anchor_bottom = 1.0
+	home_bar.offset_left = -60
+	home_bar.offset_right = 60
+	home_bar.offset_top = -18
+	home_bar.offset_bottom = -8
+	var bar_sb := StyleBoxFlat.new()
+	bar_sb.bg_color = Color(0.55, 0.55, 0.6, 0.8)
+	bar_sb.set_corner_radius_all(4)
+	home_bar.add_theme_stylebox_override("normal", bar_sb)
+	home_bar.add_theme_stylebox_override("hover", bar_sb)
+	home_bar.add_theme_stylebox_override("pressed", bar_sb)
+	home_bar.add_theme_stylebox_override("focus", overlay_empty)
+	home_bar.pressed.connect(_close_phone)
+	phone_frame.add_child(home_bar)
+
+	# ---- home screen ----
+	phone_home_view = MarginContainer.new()
+	phone_home_view.add_theme_constant_override("margin_left", 20)
+	phone_home_view.add_theme_constant_override("margin_right", 20)
+	phone_home_view.add_theme_constant_override("margin_top", 34)
+	phone_home_view.add_theme_constant_override("margin_bottom", 20)
+	phone_screen.add_child(phone_home_view)
+
+	var home_vbox := VBoxContainer.new()
+	home_vbox.add_theme_constant_override("separation", 24)
+	phone_home_view.add_child(home_vbox)
+
+	var clock_label := Label.new()
+	clock_label.text = "9:41"
+	clock_label.add_theme_font_size_override("font_size", 34)
+	clock_label.add_theme_color_override("font_color", Color(1, 1, 1))
+	clock_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	home_vbox.add_child(clock_label)
+
+	var apps_grid := GridContainer.new()
+	apps_grid.columns = 3
+	apps_grid.add_theme_constant_override("h_separation", 18)
+	apps_grid.add_theme_constant_override("v_separation", 18)
+	home_vbox.add_child(apps_grid)
+
+	var messages_icon := _make_app_icon("Messages", Color(0.25, 0.78, 0.4, 1.0), true, _on_messages_app_pressed)
+	apps_grid.add_child(messages_icon)
+	messages_app_badge_bg = messages_icon.get_meta("badge_bg")
+	messages_app_badge = messages_icon.get_meta("badge_label")
+	apps_grid.add_child(_make_app_icon("Settings", Color(0.45, 0.47, 0.5, 1.0), false, Callable()))
+	apps_grid.add_child(_make_app_icon("Camera", Color(0.2, 0.2, 0.23, 1.0), false, Callable()))
+
+	# ---- messages app ----
+	phone_messages_view = MarginContainer.new()
+	phone_messages_view.add_theme_constant_override("margin_left", 16)
+	phone_messages_view.add_theme_constant_override("margin_right", 16)
+	phone_messages_view.add_theme_constant_override("margin_top", 30)
+	phone_messages_view.add_theme_constant_override("margin_bottom", 16)
+	phone_messages_view.visible = false
+	phone_screen.add_child(phone_messages_view)
+
+	var msg_vbox := VBoxContainer.new()
+	msg_vbox.add_theme_constant_override("separation", 10)
+	phone_messages_view.add_child(msg_vbox)
 
 	var header := HBoxContainer.new()
-	vbox.add_child(header)
+	msg_vbox.add_child(header)
+
+	var back_button := Button.new()
+	back_button.text = "‹"
+	back_button.custom_minimum_size = Vector2(48, 48)
+	back_button.add_theme_font_size_override("font_size", 30)
+	back_button.pressed.connect(_on_messages_back_pressed)
+	header.add_child(back_button)
 
 	var title := Label.new()
-	title.text = "Chat"
-	title.add_theme_font_size_override("font_size", 24)
+	title.text = "Messages"
+	title.add_theme_font_size_override("font_size", 22)
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	header.add_child(title)
 
-	var close_button := Button.new()
-	close_button.text = "✕"
-	close_button.custom_minimum_size = Vector2(56, 56)
-	close_button.pressed.connect(_on_phone_button_pressed)
-	header.add_child(close_button)
+	var header_spacer := Control.new()
+	header_spacer.custom_minimum_size = Vector2(48, 48)
+	header.add_child(header_spacer)
 
 	var log_bg := PanelContainer.new()
 	var log_sb := StyleBoxFlat.new()
 	log_sb.bg_color = Color(0, 0, 0, 0.35)
-	log_sb.set_corner_radius_all(6)
-	log_sb.content_margin_left = 8
-	log_sb.content_margin_right = 8
-	log_sb.content_margin_top = 4
-	log_sb.content_margin_bottom = 4
+	log_sb.set_corner_radius_all(10)
+	log_sb.content_margin_left = 10
+	log_sb.content_margin_right = 10
+	log_sb.content_margin_top = 6
+	log_sb.content_margin_bottom = 6
 	log_bg.add_theme_stylebox_override("panel", log_sb)
 	log_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	vbox.add_child(log_bg)
+	log_bg.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	msg_vbox.add_child(log_bg)
 
 	chat_log_box = VBoxContainer.new()
 	chat_log_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	log_bg.add_child(chat_log_box)
 
 	var row := HBoxContainer.new()
-	vbox.add_child(row)
+	msg_vbox.add_child(row)
 
 	chat_edit = LineEdit.new()
 	chat_edit.placeholder_text = "Say something, or /w name msg..."
@@ -601,41 +780,105 @@ func _build_chat_panel(layer: CanvasLayer) -> void:
 	send_button.pressed.connect(_on_chat_send_pressed)
 	row.add_child(send_button)
 
+	# ---- small corner icon that opens the phone ----
 	phone_button = Button.new()
-	phone_button.text = "Chat"
+	phone_button.text = ""
 	var phone_btn_sb := StyleBoxFlat.new()
-	phone_btn_sb.bg_color = Color(0.2, 0.2, 0.22, 0.95)
-	phone_btn_sb.set_corner_radius_all(26)
+	phone_btn_sb.bg_color = Color(0.08, 0.08, 0.09, 0.95)
+	phone_btn_sb.set_corner_radius_all(16)
 	phone_btn_sb.set_border_width_all(3)
 	phone_btn_sb.border_color = Color(0.4, 0.4, 0.45, 1.0)
 	phone_button.add_theme_stylebox_override("normal", phone_btn_sb)
 	var phone_btn_hover := phone_btn_sb.duplicate()
-	phone_btn_hover.bg_color = Color(0.28, 0.28, 0.32, 0.95)
+	phone_btn_hover.bg_color = Color(0.14, 0.14, 0.16, 0.95)
 	phone_button.add_theme_stylebox_override("hover", phone_btn_hover)
-	phone_button.custom_minimum_size = Vector2(96, 150)
+	phone_button.custom_minimum_size = Vector2(60, 118)
 	phone_button.size = phone_button.custom_minimum_size
 	phone_button.pressed.connect(_on_phone_button_pressed)
 	layer.add_child(phone_button)
 
+	var phone_btn_screen := Panel.new()
+	phone_btn_screen.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	phone_btn_screen.position = Vector2(8, 14)
+	phone_btn_screen.size = Vector2(44, 90)
+	var phone_btn_screen_sb := StyleBoxFlat.new()
+	phone_btn_screen_sb.bg_color = Color(0.2, 0.55, 0.95, 0.9)
+	phone_btn_screen_sb.set_corner_radius_all(8)
+	phone_btn_screen.add_theme_stylebox_override("panel", phone_btn_screen_sb)
+	phone_button.add_child(phone_btn_screen)
+
 	phone_badge = Label.new()
 	phone_badge.add_theme_color_override("font_color", Color(1, 1, 1))
-	phone_badge.add_theme_font_size_override("font_size", 18)
+	phone_badge.add_theme_font_size_override("font_size", 16)
 	var badge_bg := PanelContainer.new()
 	var badge_sb := StyleBoxFlat.new()
 	badge_sb.bg_color = Color(0.85, 0.15, 0.15, 0.95)
 	badge_sb.set_corner_radius_all(12)
-	badge_sb.content_margin_left = 10
-	badge_sb.content_margin_right = 10
-	badge_sb.content_margin_top = 2
-	badge_sb.content_margin_bottom = 2
+	badge_sb.content_margin_left = 8
+	badge_sb.content_margin_right = 8
+	badge_sb.content_margin_top = 1
+	badge_sb.content_margin_bottom = 1
 	badge_bg.add_theme_stylebox_override("panel", badge_sb)
 	badge_bg.add_child(phone_badge)
-	badge_bg.position = Vector2(66, -10)
+	badge_bg.position = Vector2(34, -8)
 	badge_bg.visible = false
 	phone_button.add_child(badge_bg)
 	phone_button.set_meta("badge_bg", badge_bg)
 
-	_update_chat_visibility()
+	_update_phone_visibility()
+
+
+# One home-screen app icon: a colored rounded-square button with a label
+# underneath and a hideable unread-count badge. Disabled apps (everything
+# but Messages, for now) are shown dimmed and don't respond to taps.
+func _make_app_icon(label_text: String, color: Color, enabled: bool, on_pressed: Callable) -> VBoxContainer:
+	var wrap := VBoxContainer.new()
+	wrap.add_theme_constant_override("separation", 6)
+	wrap.alignment = BoxContainer.ALIGNMENT_CENTER
+
+	var icon_btn := Button.new()
+	icon_btn.text = ""
+	icon_btn.custom_minimum_size = Vector2(72, 72)
+	icon_btn.disabled = not enabled
+	var icon_sb := StyleBoxFlat.new()
+	icon_sb.bg_color = color if enabled else Color(color.r, color.g, color.b, 0.35)
+	icon_sb.set_corner_radius_all(18)
+	icon_btn.add_theme_stylebox_override("normal", icon_sb)
+	icon_btn.add_theme_stylebox_override("disabled", icon_sb)
+	var icon_hover := icon_sb.duplicate()
+	icon_hover.bg_color = color.lightened(0.12)
+	icon_btn.add_theme_stylebox_override("hover", icon_hover)
+	if enabled and on_pressed.is_valid():
+		icon_btn.pressed.connect(on_pressed)
+	wrap.add_child(icon_btn)
+
+	var badge_bg := PanelContainer.new()
+	var badge_sb := StyleBoxFlat.new()
+	badge_sb.bg_color = Color(0.85, 0.15, 0.15, 0.95)
+	badge_sb.set_corner_radius_all(10)
+	badge_sb.content_margin_left = 7
+	badge_sb.content_margin_right = 7
+	badge_sb.content_margin_top = 1
+	badge_sb.content_margin_bottom = 1
+	badge_bg.add_theme_stylebox_override("panel", badge_sb)
+	var badge_label := Label.new()
+	badge_label.add_theme_color_override("font_color", Color(1, 1, 1))
+	badge_label.add_theme_font_size_override("font_size", 14)
+	badge_bg.add_child(badge_label)
+	badge_bg.position = Vector2(50, -6)
+	badge_bg.visible = false
+	icon_btn.add_child(badge_bg)
+
+	var label := Label.new()
+	label.text = label_text
+	label.add_theme_font_size_override("font_size", 16)
+	label.add_theme_color_override("font_color", Color(1, 1, 1) if enabled else Color(0.55, 0.55, 0.55))
+	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	wrap.add_child(label)
+
+	wrap.set_meta("badge_bg", badge_bg)
+	wrap.set_meta("badge_label", badge_label)
+	return wrap
 
 
 func _make_nametag(username: String) -> PanelContainer:
@@ -691,7 +934,7 @@ func _register_nametag(id: String, username: String, target: Node3D) -> void:
 
 
 func _position_overhead(panel: Control, world_pos: Vector3) -> void:
-	if game_cam.is_position_behind(world_pos):
+	if phone_open or game_cam.is_position_behind(world_pos):
 		panel.visible = false
 		return
 	panel.visible = true
@@ -767,7 +1010,7 @@ func _append_chat_log(username: String, text: String, scope: String, to: String)
 
 	if not chat_open:
 		chat_unread += 1
-		_update_chat_visibility()
+		_update_phone_visibility()
 
 
 func _append_system_log(text: String) -> void:
@@ -810,20 +1053,52 @@ func _on_net_chat_error(message: String) -> void:
 
 
 func _on_phone_button_pressed() -> void:
-	chat_open = not chat_open
-	if chat_open:
-		chat_unread = 0
-		chat_edit.grab_focus()
-	_update_chat_visibility()
+	if phone_open:
+		_close_phone()
+	else:
+		_open_phone()
 
 
-func _update_chat_visibility() -> void:
-	chat_panel.visible = state == State.GAME and chat_open
-	phone_button.visible = state == State.GAME and not chat_open
+func _open_phone() -> void:
+	phone_open = true
+	chat_open = false
+	phone_home_view.visible = true
+	phone_messages_view.visible = false
+	_update_phone_visibility()
+
+
+func _close_phone() -> void:
+	phone_open = false
+	chat_open = false
+	_update_phone_visibility()
+
+
+func _on_messages_app_pressed() -> void:
+	chat_open = true
+	chat_unread = 0
+	phone_home_view.visible = false
+	phone_messages_view.visible = true
+	chat_edit.grab_focus()
+	_update_phone_visibility()
+
+
+func _on_messages_back_pressed() -> void:
+	chat_open = false
+	phone_home_view.visible = true
+	phone_messages_view.visible = false
+	_update_phone_visibility()
+
+
+func _update_phone_visibility() -> void:
+	phone_overlay.visible = state == State.GAME and phone_open
+	phone_button.visible = state == State.GAME and not phone_open
 	var badge_bg: PanelContainer = phone_button.get_meta("badge_bg")
 	badge_bg.visible = chat_unread > 0
 	if chat_unread > 0:
 		phone_badge.text = str(chat_unread) if chat_unread <= 9 else "9+"
+	messages_app_badge_bg.visible = chat_unread > 0
+	if chat_unread > 0:
+		messages_app_badge.text = str(chat_unread) if chat_unread <= 9 else "9+"
 
 
 func _set_state(s: int) -> void:
@@ -833,7 +1108,7 @@ func _set_state(s: int) -> void:
 	gender_panel.visible = s == State.GENDER
 	preview_panel.visible = s == State.PREVIEW
 	joystick.visible = s == State.GAME
-	_update_chat_visibility()
+	_update_phone_visibility()
 
 	menu_cam.current = s == State.MENU or s == State.USERNAME or s == State.GENDER
 	preview_cam.current = s == State.PREVIEW
@@ -1134,7 +1409,7 @@ func _dismiss_invite_popup(accept: bool) -> void:
 func _snap_game_cam() -> void:
 	if not player:
 		return
-	game_cam.global_position = player.global_position + GAME_CAM_OFFSET
+	game_cam.global_position = player.global_position + GAME_CAM_OFFSET * cam_zoom
 	game_cam.look_at(player.global_position + Vector3(0, 1.2, 0), Vector3.UP)
 
 
