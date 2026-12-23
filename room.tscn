@@ -16,7 +16,7 @@ ambient_light_source = 2
 ambient_light_color = Color(0.6, 0.6, 0.65, 1)
 ambient_light_energy = 0.4
 
-[node name="GameRoom1" type="Node3D" unique_id=669619185]
+[node name="Room" type="Node3D" unique_id=669619185]
 
 [node name="RoomFloor" type="StaticBody3D" parent="." unique_id=251141851]
 

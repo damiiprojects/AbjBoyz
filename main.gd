@@ -8,8 +8,7 @@ const RemotePlayerScript := preload("res://remote_player.gd")
 
 const MainMapScene := preload("res://main_map.tscn")
 const CharCustomizationScene := preload("res://char_customization.tscn")
-const WaitingRoomScene := preload("res://waiting_room.tscn")
-const GameRoom1Scene := preload("res://gameroom_1.tscn")
+const RoomScene := preload("res://room.tscn")
 
 const CLIENT_ID_PATH := "user://client_id.txt"
 const STATE_SEND_INTERVAL := 0.1
@@ -91,8 +90,7 @@ var _creating_account := false
 var current_invite_id := ""
 var invite_time_left := 0.0
 var current_room: Variant = null
-var waiting_room_instance: Node3D = null
-var gameroom_instance: Node3D = null
+var room_instance: Node3D = null
 var pre_room_position := Vector3.ZERO
 var pre_room_rotation := 0.0
 
@@ -227,8 +225,9 @@ func _spawn_point_position(instance: Node, index: int) -> Vector3:
 	return points[index % points.size()].position
 
 
-# main_map.tscn, char_customization.tscn, waiting_room.tscn and gameroom_1.tscn
-# are plain scenes you can open and redesign freely in the editor (geometry,
+# main_map.tscn, char_customization.tscn and room.tscn (used for both the
+# waiting lobby and the started minigame, so there's no scene swap between
+# them) are plain scenes you can open and redesign freely in the editor (geometry,
 # spawn points as Marker3D nodes anywhere under them, and for main_map the
 # Camera3D under MenuCamPivot) — this code only instances them and looks up
 # their spawn points / camera by node type, it never hardcodes their layout.
@@ -1146,10 +1145,12 @@ func _room_member_index(members: Array) -> int:
 	return 0
 
 
-# waiting_room.tscn and gameroom_1.tscn are instanced fresh per concurrent
-# group of players, each at its own server-provided origin so simultaneous
-# games never overlap; members are placed on the instance's Marker3D spawn
-# points (freely editable in each scene) rather than a hardcoded layout.
+# room.tscn is instanced fresh per concurrent group of players, each at its
+# own server-provided origin so simultaneous games never overlap; members are
+# placed on the instance's Marker3D spawn points (freely editable in the
+# scene) rather than a hardcoded layout. The same instance stays in place for
+# both the waiting lobby and the started minigame (see _on_net_room_started),
+# so there's no scene swap or re-teleport when the game starts.
 func _on_net_room_joined(room_id: String, members: Array, duration_sec: float, origin: Dictionary) -> void:
 	if not player:
 		return
@@ -1158,15 +1159,15 @@ func _on_net_room_joined(room_id: String, members: Array, duration_sec: float, o
 
 	var origin_pos := Vector3(origin.get("x", 0.0), origin.get("y", 0.0), origin.get("z", 0.0))
 
-	if waiting_room_instance:
-		waiting_room_instance.queue_free()
-		waiting_room_instance = null
-	waiting_room_instance = WaitingRoomScene.instantiate()
-	add_child(waiting_room_instance)
-	waiting_room_instance.position = origin_pos
+	if room_instance:
+		room_instance.queue_free()
+		room_instance = null
+	room_instance = RoomScene.instantiate()
+	add_child(room_instance)
+	room_instance.position = origin_pos
 
 	var my_index := _room_member_index(members)
-	player.global_position = origin_pos + _spawn_point_position(waiting_room_instance, my_index)
+	player.global_position = origin_pos + _spawn_point_position(room_instance, my_index)
 	player.rotation.y = 0.0
 	net.send_state(player.global_position.x, player.global_position.y, player.global_position.z, player.rotation.y, player.anim_name)
 	_snap_game_cam()
@@ -1200,26 +1201,9 @@ func _on_net_room_started(room_id: String) -> void:
 	_append_system_log("The game is starting!")
 	room_timer_label.text = "Starting..."
 
-	if waiting_room_instance:
-		waiting_room_instance.queue_free()
-		waiting_room_instance = null
-
-	var origin_pos: Vector3 = current_room["origin"]
-	var members: Array = current_room["members"]
-
-	if gameroom_instance:
-		gameroom_instance.queue_free()
-		gameroom_instance = null
-	gameroom_instance = GameRoom1Scene.instantiate()
-	add_child(gameroom_instance)
-	gameroom_instance.position = origin_pos
-
-	if player:
-		var my_index := _room_member_index(members)
-		player.global_position = origin_pos + _spawn_point_position(gameroom_instance, my_index)
-		player.rotation.y = 0.0
-		net.send_state(player.global_position.x, player.global_position.y, player.global_position.z, player.rotation.y, player.anim_name)
-		_snap_game_cam()
+	# The lobby and the minigame share one room_instance (room.tscn), so
+	# starting the game doesn't swap scenes or move the player -- they're
+	# already standing in the room that's about to play.
 
 	await get_tree().create_timer(3.5).timeout
 	_leave_room()
@@ -1236,12 +1220,9 @@ func _leave_room() -> void:
 	current_room = null
 	room_panel.visible = false
 	room_vote_button.text = "Start Now"
-	if waiting_room_instance:
-		waiting_room_instance.queue_free()
-		waiting_room_instance = null
-	if gameroom_instance:
-		gameroom_instance.queue_free()
-		gameroom_instance = null
+	if room_instance:
+		room_instance.queue_free()
+		room_instance = null
 	if player:
 		player.global_position = pre_room_position
 		player.rotation.y = pre_room_rotation
