@@ -1,0 +1,47 @@
+[gd_scene format=4 uid="uid://bmindcgrt3gxa"]
+
+[ext_resource type="Texture2D" uid="uid://c8w3d0puf7f1u" path="res://assets/hexagon/GLB format/Textures/colormap.png" id="1_jem5q"]
+[ext_resource type="Material" path="res://assets/Grass005_1K-JPG/Grass005_1K-JPG.tres" id="2_hnm0n"]
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_4bisf"]
+resource_name = "colormap"
+cull_mode = 2
+albedo_texture = ExtResource("1_jem5q")
+texture_filter = 2
+
+[sub_resource type="ArrayMesh" id="ArrayMesh_0bndm"]
+_surfaces = [{
+"aabb": AABB(-0.5, 0, -0.57735026, 1, 0.2, 1.1547005),
+"format": 34896613377,
+"index_count": 96,
+"index_data": PackedByteArray("AAABAAIAAgABAAMAAwABAAAAAAAEAAMABAAAAAUAAgAGAAAABgAFAAAABQAHAAQACAAGAAIABgAJAAUAAgAKAAgAAwAKAAIABgAIAAsACwAJAAYABQAJAAsACwAHAAUACgADAAwADAADAA0ADAAOAAoADQAPAAwADgAMAA8ADwANAAcACgAOABAADwAQAA4AEAARAAoABwASAA8ADwASABAAEwASAAcAEgATABAABwALABMAEQAQABMAEwALABEA"),
+"name": "colormap",
+"primitive": 3,
+"uv_scale": Vector4(0, 0, 0, 0),
+"vertex_count": 20,
+"vertex_data": PackedByteArray("/38AAP//AAD//wAA/78AAP//AAD/PwAA////f/+/AAD/f/9///8AAAAAAAD/vwAA/38AAAAAAAAAAP9//78AAP9//38AAAAAAAAAAP8/AAD///9//z8AAAAA/3//PwAA//////+/AAD/f/9///8AAP//////PwAA/3//////AAD/f///AAAAAP9//38AAAAAAAD///+/AAAAAP///z8AAA==")
+}]
+blend_shape_mode = 0
+
+[sub_resource type="ArrayMesh" id="ArrayMesh_kuefg"]
+resource_name = "grass_grass"
+_surfaces = [{
+"aabb": AABB(-0.5, 0, -0.57735026, 1, 0.2, 1.1547005),
+"attribute_data": PackedByteArray("/+f/3//n/9//5//f/+f/3//n/9//5//f/+f/3//n/9//5//f/+f/3//n/9//5//f/+f/3//n/9//5//f/+f/3//n/9//5//f/+f/3//n/9//5//f/+f/3//n/9//5//f/+f/3//n/9//5//f/+f/3//n/9//5//f/1fL7P9Xy+z/VzLT/1cy0/9XMtP/VzLT/1cy0/9XMtP/VzLT/1cy0/9XMtP/V8vs/1fL7P9XMtP/VzLT/1fL7P9Xy+z/VzLT/1cy0/9Xy+z/V8vs/1cy0/9XMtP/VzLT/1fL7P9Xy+z/VzLT/1fL7P9Xy+z/VzLT"),
+"format": 34896613399,
+"index_count": 96,
+"index_data": PackedByteArray("AAABAAIAAgADAAAAAwAEAAAAAwAFAAQABgAHAAgACAAJAAYACgALAAwADAANAAoADgAPABAAEAARAA4AEgATABQAFAAVABIAFgAXABgAGAAZABYAGgAbABwAHAAdABoAHgAfACAAIAAhAB4AIgAjACQAJAAlACIAJAAmACUAJgAnACUAKAApACoAKgArACgALAAtAC4ALgAvACwAMAAxADIAMgAzADAANAA1ADYANgA3ADQAOAA5ADoAOgA7ADgA"),
+"material": SubResource("StandardMaterial3D_4bisf"),
+"name": "colormap",
+"primitive": 3,
+"uv_scale": Vector4(0, 0, 0, 0),
+"vertex_count": 60,
+"vertex_data": PackedByteArray("/38AAP///7///wAA/7//v///AAD/P/+//38AAAAA/78AAAAA/7//vwAAAAD/P/+/////f/+/VJX//wAA/79Ulf9/AAD//1SV/3//f///VJX/f/9/AACp6v9/AAAAAKnq//8AAP8/qer///9//z+p6gAA/3//P6nqAAAAAP8/qer/fwAAAACp6v9//38AAKnqAAAAAP+//78AAAAA/z//vwAA/3//P/+/AAD/f/+//7////9//7//v////3//P/+///8AAP8//7///wAA/7//v/9//3///1SV/38AAP//VJUAAAAA/79UlQAA/3//v1SVAAD/f/+//78AAP9//z//vwAA////P/+/AAD///+//7///////z//////////v////3//////////f///AAD//wAA////v///AAD///8/////f/////9Ulf9//3///1SVAAD/f/+/VJUAAP///79Ulf//////v1SV////f/+/VJX/f/9///9Ulf9//////1SV/3///wAAqer/f/9/AACp6v///3//P6nq//////8/qer//////7//v///////P/+/////f/8//7////9//7//vwAA////P6nqAAD/f/8/qer/f/9/AACp6v9///8AAKnqAAD/fwAA/38AAP9/AAD/fwAA/38AAP9//38AAP9/AAD/fwAA/38AAP9/AAD/fwAA/38AAP9/AAD/f////3////9/////f////3////9/////f////3////9/AAD/fwAA/38AAP9/AAD/f////3////9/////f////3////9/////f////3////9//7//f/+//3//v/9//7//f/+//3//v/9/////f////3////9/////fwAA/38AAP9/AAD/fwAA/38AAP9/AAD/fwAA/38AAP9/AAD/fwAA/38AAP9/AAD/f////3////9/////f///")
+}]
+blend_shape_mode = 0
+shadow_mesh = SubResource("ArrayMesh_0bndm")
+
+[node name="GrassTop" type="CSGMesh3D" unique_id=1448714088]
+transform = Transform3D(1, 0, 0, 0, 0.5, 0, 0, 0, 1, 0, 0, 0)
+mesh = SubResource("ArrayMesh_kuefg")
+material = ExtResource("2_hnm0n")

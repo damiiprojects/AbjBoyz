@@ -1,0 +1,17 @@
+[gd_resource type="StandardMaterial3D" format=3 uid="uid://ctl0bvyj4w6nt"]
+
+[ext_resource type="Texture2D" uid="uid://b555d1mcfqau" path="res://assets/Leather027_1K-JPG/Leather027_1K-JPG_Color.jpg" id="Color"]
+[ext_resource type="Texture2D" uid="uid://c15j61vtdfap" path="res://assets/Leather027_1K-JPG/Leather027_1K-JPG_Displacement.jpg" id="Displacement"]
+[ext_resource type="Texture2D" uid="uid://2ji8gqavir2s" path="res://assets/Leather027_1K-JPG/Leather027_1K-JPG_NormalGL.jpg" id="NormalGL"]
+[ext_resource type="Texture2D" uid="uid://clqqjvy0datwb" path="res://assets/Leather027_1K-JPG/Leather027_1K-JPG_Roughness.jpg" id="Roughness"]
+
+[resource]
+albedo_texture = ExtResource("Color")
+roughness = 0.87
+roughness_texture = ExtResource("Roughness")
+roughness_texture_channel = 4
+normal_enabled = true
+normal_texture = ExtResource("NormalGL")
+heightmap_enabled = true
+heightmap_scale = 1.0
+heightmap_texture = ExtResource("Displacement")

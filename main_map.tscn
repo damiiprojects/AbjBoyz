@@ -1,9 +1,6 @@
-[gd_scene format=3 uid="uid://b0kss2ywnyxhx"]
+[gd_scene format=3 uid="uid://ch2hyg1cdfspw"]
 
-[ext_resource type="Material" uid="uid://brd76x0sshpo1" path="res://assets/WoodFloor056_1K-JPG/WoodFloor056_1K-JPG.tres" id="1_dyl4d"]
-[ext_resource type="PackedScene" uid="uid://dvuvpam4a675f" path="res://assets/Models/loungeSofa.glb" id="2_km2bi"]
-[ext_resource type="PackedScene" uid="uid://drspyqfkk5hm2" path="res://assets/Models/loungeSofaCorner.glb" id="2_ob7o4"]
-[ext_resource type="PackedScene" uid="uid://b04s4qgk6hbe2" path="res://assets/Models/tableCoffeeGlassSquare.glb" id="4_1ns3a"]
+[ext_resource type="Texture2D" uid="uid://cckcj4q1ymi3t" path="res://assets/ground/image-1797979038909.png" id="1_dyl4d"]
 
 [sub_resource type="Environment" id="Environment_dyl4d"]
 background_mode = 1
@@ -12,8 +9,16 @@ ambient_light_source = 2
 ambient_light_color = Color(0.6, 0.6, 0.65, 1)
 ambient_light_energy = 0.4
 
-[sub_resource type="ConcavePolygonShape3D" id="ConcavePolygonShape3D_km2bi"]
-data = PackedVector3Array(-15, -0.5, 15, -15, -0.5, -15, -15, 0.5, -15, 15, -0.5, -15, -15, -0.5, -15, -15, -0.5, 15, -15, 0.5, -15, -15, -0.5, -15, 15, -0.5, -15, -15, 0.5, -15, -15, 0.5, 15, -15, -0.5, 15, -15, -0.5, 15, -15, 0.5, 15, 15, 0.5, 15, 15, 0.5, 15, -15, 0.5, 15, -15, 0.5, -15, -15, -0.5, 15, 15, -0.5, 15, 15, -0.5, -15, 15, 0.5, 15, 15, -0.5, 15, -15, -0.5, 15, 15, -0.5, -15, 15, -0.5, 15, 15, 0.5, 15, 15, -0.5, -15, 15, 0.5, -15, -15, 0.5, -15, -15, 0.5, -15, 15, 0.5, -15, 15, 0.5, 15, 15, 0.5, 15, 15, 0.5, -15, 15, -0.5, -15)
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_km2bi"]
+albedo_texture = ExtResource("1_dyl4d")
+ao_enabled = true
+uv1_scale = Vector3(15, 15, 15)
+
+[sub_resource type="ConcavePolygonShape3D" id="ConcavePolygonShape3D_dyl4d"]
+data = PackedVector3Array(-35, -0.5, 35, -35, -0.5, -35, -35, 0.5, -35, 35, -0.5, -35, -35, -0.5, -35, -35, -0.5, 35, -35, 0.5, -35, -35, -0.5, -35, 35, -0.5, -35, -35, 0.5, -35, -35, 0.5, 35, -35, -0.5, 35, -35, -0.5, 35, -35, 0.5, 35, 35, 0.5, 35, 35, 0.5, 35, -35, 0.5, 35, -35, 0.5, -35, -35, -0.5, 35, 35, -0.5, 35, 35, -0.5, -35, 35, 0.5, 35, 35, -0.5, 35, -35, -0.5, 35, 35, -0.5, -35, 35, -0.5, 35, 35, 0.5, 35, 35, -0.5, -35, 35, 0.5, -35, -35, 0.5, -35, -35, 0.5, -35, 35, 0.5, -35, 35, 0.5, 35, 35, 0.5, 35, 35, 0.5, -35, 35, -0.5, -35)
+
+[sub_resource type="BoxShape3D" id="BoxShape3D_dyl4d"]
+size = Vector3(1, 9, 72)
 
 [node name="MainMap" type="Node3D" unique_id=1430390796]
 
@@ -29,6 +34,30 @@ fov = 45.0
 [node name="SpawnPoint1" type="Marker3D" parent="SpawnPoints" unique_id=34988041]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.1, 0)
 
+[node name="SpawnPoint2" type="Marker3D" parent="SpawnPoints" unique_id=289720621]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -12, 0.1, 0)
+
+[node name="SpawnPoint3" type="Marker3D" parent="SpawnPoints" unique_id=1725525043]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -12, 0.1, 9)
+
+[node name="SpawnPoint4" type="Marker3D" parent="SpawnPoints" unique_id=1351608320]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1, 0.1, 9)
+
+[node name="SpawnPoint5" type="Marker3D" parent="SpawnPoints" unique_id=919767593]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 7, 0.1, 9)
+
+[node name="SpawnPoint6" type="Marker3D" parent="SpawnPoints" unique_id=1565898157]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 7, 0.1, 0)
+
+[node name="SpawnPoint7" type="Marker3D" parent="SpawnPoints" unique_id=1120963112]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 7, 0.1, -8)
+
+[node name="SpawnPoint8" type="Marker3D" parent="SpawnPoints" unique_id=1501325297]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4, 0.1, -8)
+
+[node name="SpawnPoint9" type="Marker3D" parent="SpawnPoints" unique_id=688720890]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -14, 0.1, -8)
+
 [node name="Sun" type="DirectionalLight3D" parent="." unique_id=469689122]
 transform = Transform3D(0.071367525, 0.6053779, 0.7927321, -0.8630798, -0.36091563, 0.3533177, 0.49999997, -0.7094065, 0.4967318, 0, 0, 0)
 light_energy = 0.7
@@ -36,25 +65,29 @@ light_energy = 0.7
 [node name="WorldEnvironment" type="WorldEnvironment" parent="." unique_id=412981878]
 environment = SubResource("Environment_dyl4d")
 
-[node name="Map" type="Node3D" parent="." unique_id=163657407]
+[node name="Map" type="StaticBody3D" parent="." unique_id=1108317254]
 
 [node name="Floor" type="CSGBox3D" parent="Map" unique_id=1523381694]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.5, 0)
-material_override = ExtResource("1_dyl4d")
-size = Vector3(30, 1, 30)
+material_override = SubResource("StandardMaterial3D_km2bi")
+size = Vector3(70, 1, 70)
 
-[node name="CSGBakedCollisionShape3D" type="CollisionShape3D" parent="Map" unique_id=1792771413]
+[node name="CSGBakedCollisionShape3D" type="CollisionShape3D" parent="Map" unique_id=223967574]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.5, 0)
-shape = SubResource("ConcavePolygonShape3D_km2bi")
+shape = SubResource("ConcavePolygonShape3D_dyl4d")
 
-[node name="loungeSofaCorner" parent="." unique_id=26502777 instance=ExtResource("2_ob7o4")]
-transform = Transform3D(4.5896957e-07, 0, 3.5, 0, 3.5, 0, -3.5, 0, 4.5896957e-07, -1.4, 0, 6.5)
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Map" unique_id=2105687000]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 13, 4, 0.5)
+shape = SubResource("BoxShape3D_dyl4d")
 
-[node name="loungeSofaCorner2" parent="." unique_id=837788043 instance=ExtResource("2_ob7o4")]
-transform = Transform3D(-1.5298991e-07, 0, -3.5, 0, 3.5, 0, 3.5, 0, -1.5298991e-07, -0.39999998, 0, 7.5)
+[node name="CollisionShape3D2" type="CollisionShape3D" parent="Map" unique_id=1877737467]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -18, 4, 0.5)
+shape = SubResource("BoxShape3D_dyl4d")
 
-[node name="loungeSofa" parent="." unique_id=770131121 instance=ExtResource("2_km2bi")]
-transform = Transform3D(-2.474874, 0, 2.4748735, 0, 3.5, 0, -2.4748735, 0, -2.474874, -1.501, 0, 10)
+[node name="CollisionShape3D3" type="CollisionShape3D" parent="Map" unique_id=1324499714]
+transform = Transform3D(-4.371139e-08, 0, -1, 0, 1, 0, 1, 0, -4.371139e-08, -2.500001, 4, 16)
+shape = SubResource("BoxShape3D_dyl4d")
 
-[node name="tableCoffeeGlassSquare" parent="." unique_id=942642687 instance=ExtResource("4_1ns3a")]
-transform = Transform3D(4.0305085, 0, -4.0305085, 0, 3, 0, 4.0305085, 0, 4.0305085, 0.094000064, 0, 8.3)
+[node name="CollisionShape3D4" type="CollisionShape3D" parent="Map" unique_id=563148026]
+transform = Transform3D(-4.371139e-08, 0, -1, 0, 1, 0, 1, 0, -4.371139e-08, -2.499999, 4, -15)
+shape = SubResource("BoxShape3D_dyl4d")

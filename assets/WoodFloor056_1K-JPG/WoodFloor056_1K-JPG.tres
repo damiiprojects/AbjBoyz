@@ -1,0 +1,22 @@
+[gd_resource type="StandardMaterial3D" format=3 uid="uid://brd76x0sshpo1"]
+
+[ext_resource type="Texture2D" uid="uid://krth37kypbhc" path="res://assets/WoodFloor056_1K-JPG/WoodFloor056_1K-JPG_AmbientOcclusion.jpg" id="AmbientOcclusion"]
+[ext_resource type="Texture2D" uid="uid://bamsa5rvpclyo" path="res://assets/WoodFloor056_1K-JPG/WoodFloor056_1K-JPG_Color.jpg" id="Color"]
+[ext_resource type="Texture2D" uid="uid://dju8pm6fou5rw" path="res://assets/WoodFloor056_1K-JPG/WoodFloor056_1K-JPG_Displacement.jpg" id="Displacement"]
+[ext_resource type="Texture2D" uid="uid://bwb321168rc7h" path="res://assets/WoodFloor056_1K-JPG/WoodFloor056_1K-JPG_NormalGL.jpg" id="NormalGL"]
+[ext_resource type="Texture2D" uid="uid://bvk2q1ysxfg54" path="res://assets/WoodFloor056_1K-JPG/WoodFloor056_1K-JPG_Roughness.jpg" id="Roughness"]
+
+[resource]
+albedo_color = Color(0.32024416, 0.32024416, 0.32024413, 1)
+albedo_texture = ExtResource("Color")
+roughness_texture = ExtResource("Roughness")
+roughness_texture_channel = 4
+normal_enabled = true
+normal_texture = ExtResource("NormalGL")
+ao_enabled = true
+ao_texture = ExtResource("AmbientOcclusion")
+ao_texture_channel = 4
+heightmap_enabled = true
+heightmap_scale = 1.0
+heightmap_texture = ExtResource("Displacement")
+uv1_scale = Vector3(15, 15, 15)
