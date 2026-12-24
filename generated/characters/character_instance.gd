@@ -43,6 +43,13 @@ var part_insts := {}
 var skeleton: Skeleton3D
 var anim_player: AnimationPlayer
 
+# How far the thigh pitches forward, from its resting hang, to sit on a seat.
+const SIT_HIP_PITCH_DEG := 90.0
+
+var _leg_bones := {}
+var _lateral_axis := Vector3.RIGHT
+var _sit_hip_drop := 0.9
+
 
 func _ready() -> void:
 	build()
@@ -85,6 +92,95 @@ func build() -> void:
 
 	_apply_skin_tone()
 	_apply_hair_color()
+
+
+# No sit animation exists in this rig's clip set, so a seated pose is faked
+# by bending the hip/knee/ankle bones directly. The bend axis and "hang"
+# direction are read from the rig's own rest pose rather than assumed, since
+# this rig's internal bone axes aren't aligned to plain X/Y/Z.
+func _cache_leg_bones() -> void:
+	if skeleton == null or not _leg_bones.is_empty():
+		return
+	for side in ["L", "R"]:
+		var upper_idx := skeleton.find_bone("UpperLeg." + side)
+		var lower_idx := skeleton.find_bone("LowerLeg." + side)
+		var lower_end_idx := skeleton.find_bone("LowerLeg." + side + "_end")
+		var foot_idx := skeleton.find_bone("Foot." + side)
+		if upper_idx == -1 or lower_idx == -1 or lower_end_idx == -1 or foot_idx == -1:
+			continue
+		var upper_rest := skeleton.get_bone_global_rest(upper_idx)
+		var lower_rest := skeleton.get_bone_global_rest(lower_idx)
+		var ankle_rest_pos: Vector3 = skeleton.get_bone_global_rest(lower_end_idx).origin
+		var foot_rest := skeleton.get_bone_global_rest(foot_idx)
+		_leg_bones[side] = {
+			"body_idx": skeleton.get_bone_parent(upper_idx),
+			"upper_idx": upper_idx,
+			"lower_idx": lower_idx,
+			"foot_idx": foot_idx,
+			"upper_rest": upper_rest,
+			"lower_rest": lower_rest,
+			"foot_rest": foot_rest,
+			"thigh_dir_rest": (lower_rest.origin - upper_rest.origin).normalized(),
+			"shin_dir_rest": (ankle_rest_pos - lower_rest.origin).normalized(),
+			"upper_len": upper_rest.origin.distance_to(lower_rest.origin),
+			"lower_len": lower_rest.origin.distance_to(ankle_rest_pos),
+			"foot_offset": foot_rest.origin - ankle_rest_pos,
+		}
+	if _leg_bones.has("L") and _leg_bones.has("R"):
+		_lateral_axis = (_leg_bones["R"]["upper_rest"].origin - _leg_bones["L"]["upper_rest"].origin).normalized()
+		_sit_hip_drop = _leg_bones["L"]["upper_rest"].origin.y
+
+
+# Height of the hip above this character's own root, in world meters, so a
+# caller can work out how far to drop the root when seating the pelvis at a
+# given seat height.
+func sit_hip_drop() -> float:
+	_cache_leg_bones()
+	if skeleton == null:
+		return _sit_hip_drop
+	return _sit_hip_drop * skeleton.global_transform.basis.get_scale().y
+
+
+func sit_pose() -> void:
+	_cache_leg_bones()
+	if skeleton == null or _leg_bones.is_empty():
+		return
+	if anim_player:
+		anim_player.stop()
+	skeleton.reset_bone_poses()
+
+	var pitch := deg_to_rad(SIT_HIP_PITCH_DEG)
+	var bend := Basis(_lateral_axis, pitch)
+	var root_rest := skeleton.get_bone_global_rest(0)
+
+	for side in _leg_bones.keys():
+		var b: Dictionary = _leg_bones[side]
+		var upper_rest: Transform3D = b["upper_rest"]
+		var lower_rest: Transform3D = b["lower_rest"]
+		var body_rest := skeleton.get_bone_global_rest(b["body_idx"])
+
+		var new_upper_basis: Basis = bend * upper_rest.basis
+		var new_thigh_dir: Vector3 = bend * b["thigh_dir_rest"]
+		var new_knee_pos: Vector3 = upper_rest.origin + new_thigh_dir * b["upper_len"]
+		var new_lower_basis: Basis = lower_rest.basis
+		var new_ankle_pos: Vector3 = new_knee_pos + b["shin_dir_rest"] * b["lower_len"]
+		var new_foot_pos: Vector3 = new_ankle_pos + b["foot_offset"]
+
+		skeleton.set_bone_pose_rotation(b["upper_idx"], (body_rest.basis.inverse() * new_upper_basis).get_rotation_quaternion())
+
+		var lower_local_pos: Vector3 = new_upper_basis.inverse() * (new_knee_pos - upper_rest.origin)
+		var lower_local_rot: Basis = new_upper_basis.inverse() * new_lower_basis
+		skeleton.set_bone_pose_position(b["lower_idx"], lower_local_pos)
+		skeleton.set_bone_pose_rotation(b["lower_idx"], lower_local_rot.get_rotation_quaternion())
+
+		var foot_local_pos: Vector3 = root_rest.basis.inverse() * (new_foot_pos - root_rest.origin)
+		skeleton.set_bone_pose_position(b["foot_idx"], foot_local_pos)
+
+
+func stand_pose() -> void:
+	if skeleton:
+		skeleton.reset_bone_poses()
+	play("Idle_Neutral")
 
 
 func play(clip: String) -> void:

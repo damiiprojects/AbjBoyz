@@ -13,13 +13,21 @@ var is_sitting := false
 func sit(seat_position: Vector3, seat_yaw: float) -> void:
 	is_sitting = true
 	velocity = Vector3.ZERO
-	global_position = seat_position
+	var hip_drop := 0.9
+	if character_inst:
+		hip_drop = character_inst.sit_hip_drop()
+	global_position = Vector3(seat_position.x, seat_position.y - hip_drop, seat_position.z)
 	rotation.y = seat_yaw
-	_set_anim("Idle_Neutral")
+	anim_name = "Idle_Neutral"
+	if character_inst:
+		character_inst.sit_pose()
 
 
 func stand() -> void:
 	is_sitting = false
+	anim_name = "Idle_Neutral"
+	if character_inst:
+		character_inst.stand_pose()
 
 
 func _physics_process(delta: float) -> void:
