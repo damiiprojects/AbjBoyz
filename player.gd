@@ -7,9 +7,24 @@ const TURN_SPEED := 10.0
 var character_inst: Node3D
 var joystick: Control
 var anim_name := ""
+var is_sitting := false
+
+
+func sit(seat_position: Vector3, seat_yaw: float) -> void:
+	is_sitting = true
+	velocity = Vector3.ZERO
+	global_position = seat_position
+	rotation.y = seat_yaw
+	_set_anim("Idle_Neutral")
+
+
+func stand() -> void:
+	is_sitting = false
 
 
 func _physics_process(delta: float) -> void:
+	if is_sitting:
+		return
 	if not is_on_floor():
 		velocity.y -= GRAVITY * delta
 	else:

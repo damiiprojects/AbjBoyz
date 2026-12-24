@@ -39,6 +39,13 @@ const CHAT_BUBBLE_DURATION := 4.0
 const CHAT_LOG_MAX := 6
 const CHAR_CUSTOMIZATION_POSITION := Vector3(0, 0, -500)
 
+# sitting on chairs: any instanced scene whose file name contains one of
+# these words is treated as sittable, so new furniture just works without
+# being tagged by hand in the .tscn files.
+const SIT_KEYWORDS := ["chair", "stool", "bench", "sofa", "couch"]
+const SIT_RANGE := 2.2
+const SIT_FRONT_DOT := 0.45
+
 enum State { MENU, USERNAME, GENDER, PREVIEW, GAME }
 
 var state: int = State.MENU
@@ -123,6 +130,10 @@ var room_timer_label: Label
 var room_vote_button: Button
 var room_members_label: Label
 
+var sit_button: Button
+var _sittable_chairs: Array = []
+var _sit_target: Node3D = null
+
 var username_edit: LineEdit
 var username_error: Label
 
@@ -176,6 +187,10 @@ func _process(delta: float) -> void:
 					_state_send_accum = 0.0
 					net.send_state(player.global_position.x, player.global_position.y, player.global_position.z, player.rotation.y, player.anim_name)
 				_update_overhead_ui(delta)
+				if phone_open:
+					sit_button.visible = false
+				else:
+					_update_sit_prompt()
 	if invite_panel.visible:
 		invite_time_left = max(0.0, invite_time_left - delta)
 		invite_timer_label.text = "%ds" % int(ceil(invite_time_left))
@@ -206,6 +221,7 @@ func _process(delta: float) -> void:
 	invite_panel.position = Vector2((vp_size.x - invite_panel.size.x) * 0.5, 40)
 	room_panel.size = room_panel.get_combined_minimum_size()
 	room_panel.position = Vector2((vp_size.x - room_panel.size.x) * 0.5, 40)
+	sit_button.position = Vector2((vp_size.x - sit_button.custom_minimum_size.x) * 0.5, vp_size.y - 170)
 
 
 # ---------- camera zoom (pinch / scroll wheel) ----------
@@ -315,6 +331,78 @@ func _build_main_map() -> void:
 		menu_cam = Camera3D.new()
 		add_child(menu_cam)
 
+	_refresh_sittable_chairs()
+
+
+# ---------- sitting on chairs ----------
+
+# Any instanced sub-scene (a direct chair/stool/bench/etc. placed in the
+# editor) whose file name matches SIT_KEYWORDS is collected here, so sitting
+# works on whatever furniture main_map.tscn / room.tscn happen to contain
+# without listing individual pieces by hand.
+func _collect_sittable(root: Node, out: Array) -> void:
+	if root == null:
+		return
+	for child in root.get_children():
+		var path := child.scene_file_path
+		if path != "":
+			var file_name := path.get_file().to_lower()
+			for kw in SIT_KEYWORDS:
+				if kw in file_name:
+					out.append(child)
+					break
+		_collect_sittable(child, out)
+
+
+func _refresh_sittable_chairs() -> void:
+	_sittable_chairs.clear()
+	_collect_sittable(main_map_instance, _sittable_chairs)
+	_collect_sittable(room_instance, _sittable_chairs)
+	_sit_target = null
+
+
+func _world_aabb(node: Node, xform: Transform3D, box: AABB) -> AABB:
+	var has_box := box.size != Vector3.ZERO or box.position != Vector3.ZERO
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		if mi.mesh:
+			var lb: AABB = mi.mesh.get_aabb()
+			var t: Transform3D = xform * mi.transform
+			var corners: Array[Vector3] = [
+				Vector3(0, 0, 0), Vector3(1, 0, 0), Vector3(0, 1, 0), Vector3(0, 0, 1),
+				Vector3(1, 1, 0), Vector3(1, 0, 1), Vector3(0, 1, 1), Vector3(1, 1, 1),
+			]
+			for c in corners:
+				var p: Vector3 = t * (lb.position + lb.size * c)
+				if has_box:
+					box = box.expand(p)
+				else:
+					box = AABB(p, Vector3.ZERO)
+					has_box = true
+	var child_xform := xform
+	if node is Node3D:
+		child_xform = xform * (node as Node3D).transform
+	for child in node.get_children():
+		box = _world_aabb(child, child_xform, box)
+	return box
+
+
+# Chair models have no seat marker of their own, so the seat is estimated
+# from the chair's own mesh bounds: horizontal center of its footprint, and
+# a height fraction up its own total height (lower for backless seating,
+# which otherwise would sit a player too high up).
+func _estimate_seat(chair: Node3D) -> Dictionary:
+	var box := _world_aabb(chair, chair.get_parent().global_transform, AABB())
+	var name_lower := chair.scene_file_path.get_file().to_lower()
+	var low_seat := "stool" in name_lower or "bench" in name_lower
+	var seat_frac := 0.82 if low_seat else 0.46
+	var seat_pos := Vector3(
+		box.position.x + box.size.x * 0.5,
+		box.position.y + box.size.y * seat_frac,
+		box.position.z + box.size.z * 0.5,
+	)
+	return {"position": seat_pos, "yaw": chair.global_rotation.y}
+
 
 func _build_char_customization() -> void:
 	char_customization_instance = CharCustomizationScene.instantiate()
@@ -357,6 +445,7 @@ func _build_ui() -> void:
 	_build_phone_ui(layer)
 	_build_invite_panel(layer)
 	_build_room_panel(layer)
+	_build_sit_button(layer)
 
 	var theme := _build_theme()
 	menu_panel.theme = theme
@@ -367,6 +456,7 @@ func _build_ui() -> void:
 	phone_button.theme = theme
 	invite_panel.theme = theme
 	room_panel.theme = theme
+	sit_button.theme = theme
 
 
 func _build_theme() -> Theme:
@@ -596,6 +686,56 @@ func _build_room_panel(layer: CanvasLayer) -> void:
 	room_vote_button.text = "Start Now"
 	room_vote_button.pressed.connect(_on_room_vote_pressed)
 	vbox.add_child(room_vote_button)
+
+
+func _build_sit_button(layer: CanvasLayer) -> void:
+	sit_button = Button.new()
+	sit_button.text = "Sit"
+	sit_button.custom_minimum_size = Vector2(140, 56)
+	sit_button.visible = false
+	sit_button.pressed.connect(_on_sit_button_pressed)
+	layer.add_child(sit_button)
+
+
+func _on_sit_button_pressed() -> void:
+	if player.is_sitting:
+		player.stand()
+	elif _sit_target and is_instance_valid(_sit_target):
+		var seat := _estimate_seat(_sit_target)
+		player.sit(seat["position"], seat["yaw"])
+	_update_sit_prompt()
+
+
+# Shows/hides the sit button each frame based on whether a sittable chair
+# is close by and roughly in front of the player (not behind or to the
+# side), or switches it to "Stand" once the player is seated.
+func _update_sit_prompt() -> void:
+	if player.is_sitting:
+		sit_button.text = "Stand"
+		sit_button.visible = true
+		_sit_target = null
+		return
+
+	var best: Node3D = null
+	var best_dist := SIT_RANGE
+	var player_pos := player.global_position
+	var fwd := Vector3(sin(player.rotation.y), 0, cos(player.rotation.y))
+	for chair in _sittable_chairs:
+		if not is_instance_valid(chair):
+			continue
+		var to_chair: Vector3 = (chair as Node3D).global_position - player_pos
+		to_chair.y = 0.0
+		var dist := to_chair.length()
+		if dist < 0.05 or dist > best_dist:
+			continue
+		if fwd.dot(to_chair / dist) < SIT_FRONT_DOT:
+			continue
+		best = chair
+		best_dist = dist
+
+	_sit_target = best
+	sit_button.text = "Sit"
+	sit_button.visible = best != null
 
 
 func _build_joystick(layer: CanvasLayer) -> void:
@@ -1148,6 +1288,8 @@ func _set_state(s: int) -> void:
 	gender_panel.visible = s == State.GENDER
 	preview_panel.visible = s == State.PREVIEW
 	joystick.visible = s == State.GAME
+	if s != State.GAME:
+		sit_button.visible = false
 	_update_phone_visibility()
 
 	menu_cam.current = s == State.MENU or s == State.USERNAME or s == State.GENDER
@@ -1480,8 +1622,10 @@ func _on_net_room_joined(room_id: String, members: Array, duration_sec: float, o
 	room_instance = RoomScene.instantiate()
 	add_child(room_instance)
 	room_instance.position = origin_pos
+	_refresh_sittable_chairs()
 
 	var my_index := _room_member_index(members)
+	player.stand()
 	player.global_position = origin_pos + _spawn_point_position(room_instance, my_index)
 	player.rotation.y = 0.0
 	net.send_state(player.global_position.x, player.global_position.y, player.global_position.z, player.rotation.y, player.anim_name)
@@ -1538,7 +1682,9 @@ func _leave_room() -> void:
 	if room_instance:
 		room_instance.queue_free()
 		room_instance = null
+	_refresh_sittable_chairs()
 	if player:
+		player.stand()
 		player.global_position = pre_room_position
 		player.rotation.y = pre_room_rotation
 		net.send_state(player.global_position.x, player.global_position.y, player.global_position.z, player.rotation.y, player.anim_name)
