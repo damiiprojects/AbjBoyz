@@ -396,11 +396,17 @@ func _estimate_seat(chair: Node3D) -> Dictionary:
 	var name_lower := chair.scene_file_path.get_file().to_lower()
 	var low_seat := "stool" in name_lower or "bench" in name_lower
 	var seat_frac := 0.82 if low_seat else 0.46
+	# The seat's own footprint spans front edge to backrest, so centering on
+	# it puts the pelvis halfway into the backrest. Nudge it toward the
+	# chair's facing direction (the same yaw the player is seated at) so the
+	# body clears the backrest instead of overlapping it.
+	var depth := minf(box.size.x, box.size.z)
+	var fwd := Vector3(sin(chair.global_rotation.y), 0, cos(chair.global_rotation.y))
 	var seat_pos := Vector3(
 		box.position.x + box.size.x * 0.5,
 		box.position.y + box.size.y * seat_frac,
 		box.position.z + box.size.z * 0.5,
-	)
+	) + fwd * depth * 0.22
 	return {"position": seat_pos, "yaw": chair.global_rotation.y}
 
 
