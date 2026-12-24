@@ -18,7 +18,10 @@ func sit(seat_position: Vector3, seat_yaw: float) -> void:
 		hip_drop = character_inst.sit_hip_drop()
 	global_position = Vector3(seat_position.x, seat_position.y - hip_drop, seat_position.z)
 	rotation.y = seat_yaw
-	anim_name = "Idle_Neutral"
+	# "Sit" is not a real animation clip; it's a sentinel so the network
+	# layer (which only replicates anim_name) tells other players to also
+	# switch their copy of this character into the seated pose.
+	anim_name = "Sit"
 	if character_inst:
 		character_inst.sit_pose()
 

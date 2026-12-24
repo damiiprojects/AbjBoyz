@@ -6,6 +6,7 @@ var char_inst: Node3D
 var target_pos := Vector3.ZERO
 var target_ry := 0.0
 var _last_anim := ""
+var _sitting := false
 
 
 func setup(profile: Dictionary) -> void:
@@ -21,10 +22,26 @@ func setup(profile: Dictionary) -> void:
 func update_state(x: float, y: float, z: float, ry: float, anim: String) -> void:
 	target_pos = Vector3(x, y, z)
 	target_ry = ry
-	if anim != _last_anim:
-		_last_anim = anim
-		if char_inst and char_inst.has_method("play"):
-			char_inst.play(anim)
+	if anim == _last_anim:
+		return
+	_last_anim = anim
+	if char_inst == null:
+		return
+	# "Sit" isn't a real clip; it's the sentinel player.gd sends while
+	# seated, since this is the only per-frame state the network layer
+	# replicates. Mirror the same bone-posed seat (not just the idle
+	# animation) other players see locally.
+	if anim == "Sit":
+		_sitting = true
+		if char_inst.has_method("sit_pose"):
+			char_inst.sit_pose()
+		return
+	if _sitting:
+		_sitting = false
+		if char_inst.has_method("stand_pose"):
+			char_inst.stand_pose()
+	if char_inst.has_method("play"):
+		char_inst.play(anim)
 
 
 func _process(delta: float) -> void:
@@ -34,5 +51,12 @@ func _process(delta: float) -> void:
 	# of gliding there, which reads as teleporting. Capping it means a stall just
 	# spreads the catch-up over the next few frames instead of snapping in one.
 	var smooth_delta := minf(delta, 0.05)
+	# While sitting, snap straight to the seat instead of lerping: the seat
+	# position/rotation is exact (computed from the chair's own geometry),
+	# so gliding into it just looks like sliding across the floor first.
+	if _sitting:
+		global_position = target_pos
+		rotation.y = target_ry
+		return
 	global_position = global_position.lerp(target_pos, clamp(smooth_delta * 10.0, 0.0, 1.0))
 	rotation.y = lerp_angle(rotation.y, target_ry, clamp(smooth_delta * 10.0, 0.0, 1.0))

@@ -47,7 +47,6 @@ var anim_player: AnimationPlayer
 const SIT_HIP_PITCH_DEG := 90.0
 
 var _leg_bones := {}
-var _lateral_axis := Vector3.RIGHT
 var _sit_hip_drop := 0.9
 
 
@@ -95,9 +94,11 @@ func build() -> void:
 
 
 # No sit animation exists in this rig's clip set, so a seated pose is faked
-# by bending the hip/knee/ankle bones directly. The bend axis and "hang"
-# direction are read from the rig's own rest pose rather than assumed, since
-# this rig's internal bone axes aren't aligned to plain X/Y/Z.
+# by bending the hip/knee/ankle bones directly. The bend plane is derived
+# from the character's actual world orientation (its own right/down), not
+# from the rig's rest-pose bone offsets: this rig's rest stance already has
+# a natural knee bend baked in, so the hip-to-knee offset isn't a clean
+# "straight down" reference and using it as one skewed the bend sideways.
 func _cache_leg_bones() -> void:
 	if skeleton == null or not _leg_bones.is_empty():
 		return
@@ -119,16 +120,10 @@ func _cache_leg_bones() -> void:
 			"foot_idx": foot_idx,
 			"upper_rest": upper_rest,
 			"lower_rest": lower_rest,
-			"foot_rest": foot_rest,
-			"thigh_dir_rest": (lower_rest.origin - upper_rest.origin).normalized(),
-			"shin_dir_rest": (ankle_rest_pos - lower_rest.origin).normalized(),
 			"upper_len": upper_rest.origin.distance_to(lower_rest.origin),
 			"lower_len": lower_rest.origin.distance_to(ankle_rest_pos),
 			"foot_offset": foot_rest.origin - ankle_rest_pos,
 		}
-	if _leg_bones.has("L") and _leg_bones.has("R"):
-		_lateral_axis = (_leg_bones["R"]["upper_rest"].origin - _leg_bones["L"]["upper_rest"].origin).normalized()
-		_sit_hip_drop = _leg_bones["L"]["upper_rest"].origin.y
 
 
 # Height of the hip above this character's own root, in world meters, so a
@@ -136,9 +131,10 @@ func _cache_leg_bones() -> void:
 # given seat height.
 func sit_hip_drop() -> float:
 	_cache_leg_bones()
-	if skeleton == null:
+	if skeleton == null or not _leg_bones.has("L"):
 		return _sit_hip_drop
-	return _sit_hip_drop * skeleton.global_transform.basis.get_scale().y
+	var skel_rel: Transform3D = global_transform.affine_inverse() * skeleton.global_transform
+	return (skel_rel.basis * _leg_bones["L"]["upper_rest"].origin).y
 
 
 func sit_pose() -> void:
@@ -149,8 +145,16 @@ func sit_pose() -> void:
 		anim_player.stop()
 	skeleton.reset_bone_poses()
 
+	# Work in world-aligned directions -- this character's own right hand,
+	# and straight down -- converted into the skeleton's internal rest-pose
+	# space, instead of trusting the rig's own rest-pose offsets to already
+	# be "sideways" or "straight down".
+	var to_skel: Basis = skeleton.global_transform.basis.inverse()
+	var lateral: Vector3 = (to_skel * global_transform.basis.x).normalized()
+	var down: Vector3 = (to_skel * Vector3.DOWN).normalized()
 	var pitch := deg_to_rad(SIT_HIP_PITCH_DEG)
-	var bend := Basis(_lateral_axis, pitch)
+	var bend := Basis(lateral, pitch)
+	var new_thigh_dir: Vector3 = (bend * down).normalized()
 	var root_rest := skeleton.get_bone_global_rest(0)
 
 	for side in _leg_bones.keys():
@@ -160,10 +164,9 @@ func sit_pose() -> void:
 		var body_rest := skeleton.get_bone_global_rest(b["body_idx"])
 
 		var new_upper_basis: Basis = bend * upper_rest.basis
-		var new_thigh_dir: Vector3 = bend * b["thigh_dir_rest"]
 		var new_knee_pos: Vector3 = upper_rest.origin + new_thigh_dir * b["upper_len"]
 		var new_lower_basis: Basis = lower_rest.basis
-		var new_ankle_pos: Vector3 = new_knee_pos + b["shin_dir_rest"] * b["lower_len"]
+		var new_ankle_pos: Vector3 = new_knee_pos + down * b["lower_len"]
 		var new_foot_pos: Vector3 = new_ankle_pos + b["foot_offset"]
 
 		skeleton.set_bone_pose_rotation(b["upper_idx"], (body_rest.basis.inverse() * new_upper_basis).get_rotation_quaternion())
