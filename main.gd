@@ -166,6 +166,31 @@ var room_timer_label: Label
 var room_vote_button: Button
 var room_members_label: Label
 
+# ---------- imposter game (client-side) ----------
+var game_panel: PanelContainer
+var game_phase_label: Label
+var game_timer_label: Label
+var game_role_label: Label
+var game_info_label: Label
+var game_vote_list: VBoxContainer
+var game_continue_box: HBoxContainer
+var game_done_button: Button
+
+var game_active := false
+# "discussion" | "voting" | "tiebreak_defense" | "tiebreak_voting" |
+# "continuation_vote" | "ended" -- mirrors the server's own room.game.phase,
+# used here only to decide which vote buttons (if any) are legal right now.
+var game_phase := ""
+var game_round := 0
+var game_alive_ids: Array = []
+# Spectators (anyone eliminated) get no vote UI and stop receiving the
+# nametag-green/blue distinction that matters while still playing, but that's
+# cosmetic -- the server is what actually rejects a spectator's vote.
+var game_is_spectator := false
+var _game_voted_this_phase := false
+var _game_phase_end_unix := 0.0
+var _game_tiebreak_candidates: Array = []
+
 var sit_button: Button
 var _sittable_chairs: Array = []
 var _sit_target: Node3D = null
@@ -205,6 +230,15 @@ func _ready() -> void:
 	net.room_vote_update.connect(_on_net_room_vote_update)
 	net.room_started.connect(_on_net_room_started)
 	net.room_closed.connect(_on_net_room_closed)
+	net.game_role_received.connect(_on_net_game_role)
+	net.game_round_start.connect(_on_net_round_start)
+	net.game_voting_start.connect(_on_net_voting_start)
+	net.game_round_result.connect(_on_net_round_result)
+	net.game_tiebreak_start.connect(_on_net_tiebreak_start)
+	net.game_tiebreak_voting_start.connect(_on_net_tiebreak_voting_start)
+	net.game_continuation_vote_start.connect(_on_net_continuation_vote_start)
+	net.game_continuation_result.connect(_on_net_continuation_result)
+	net.game_over_received.connect(_on_net_game_over)
 	net.ensure_connected()
 
 	await net.connection_ready
@@ -242,6 +276,9 @@ func _process(delta: float) -> void:
 		current_room["time_left"] = max(0.0, current_room["time_left"] - delta)
 		var t: int = int(current_room["time_left"])
 		room_timer_label.text = "%d:%02d" % [t / 60, t % 60]
+	if game_active and game_phase in ["discussion", "voting", "tiebreak_defense", "tiebreak_voting", "continuation_vote"]:
+		var remaining: int = int(max(0.0, _game_phase_end_unix - Time.get_unix_time_from_system()))
+		game_timer_label.text = "%d:%02d" % [remaining / 60, remaining % 60]
 	_reposition_bottom_panels()
 	var vp_size := get_viewport().get_visible_rect().size
 	joystick.position = Vector2(0, vp_size.y * 0.5)
@@ -263,6 +300,8 @@ func _process(delta: float) -> void:
 	invite_panel.position = Vector2((vp_size.x - invite_panel.size.x) * 0.5, 40)
 	room_panel.size = room_panel.get_combined_minimum_size()
 	room_panel.position = Vector2((vp_size.x - room_panel.size.x) * 0.5, 40)
+	game_panel.size = game_panel.get_combined_minimum_size()
+	game_panel.position = Vector2((vp_size.x - game_panel.size.x) * 0.5, 40)
 	sit_button.position = Vector2((vp_size.x - sit_button.custom_minimum_size.x) * 0.5, vp_size.y - 170)
 
 
@@ -661,6 +700,7 @@ func _build_ui() -> void:
 	_build_phone_ui(layer)
 	_build_invite_panel(layer)
 	_build_room_panel(layer)
+	_build_game_panel(layer)
 	_build_sit_button(layer)
 
 	var theme := _build_theme()
@@ -902,6 +942,61 @@ func _build_room_panel(layer: CanvasLayer) -> void:
 	room_vote_button.text = "Start Now"
 	room_vote_button.pressed.connect(_on_room_vote_pressed)
 	vbox.add_child(room_vote_button)
+
+
+# The imposter round/vote game's whole UI: one panel whose pieces show or
+# hide depending on game_phase, rather than separate panels per phase, since
+# only one phase is ever active at a time and this keeps it one place to
+# reposition (see _reposition_bottom_panels()'s top-anchored sibling,
+# room_panel, whose manual top position this mirrors).
+func _build_game_panel(layer: CanvasLayer) -> void:
+	game_panel = PanelContainer.new()
+	game_panel.custom_minimum_size = Vector2(440, 0)
+	game_panel.visible = false
+	layer.add_child(game_panel)
+
+	var vbox := VBoxContainer.new()
+	game_panel.add_child(vbox)
+
+	game_phase_label = Label.new()
+	vbox.add_child(game_phase_label)
+
+	game_timer_label = Label.new()
+	game_timer_label.modulate = Color(1, 1, 1, 0.75)
+	vbox.add_child(game_timer_label)
+
+	game_role_label = Label.new()
+	game_role_label.autowrap_mode = TextServer.AUTOWRAP_WORD
+	game_role_label.visible = false
+	vbox.add_child(game_role_label)
+
+	game_info_label = Label.new()
+	game_info_label.autowrap_mode = TextServer.AUTOWRAP_WORD
+	game_info_label.visible = false
+	vbox.add_child(game_info_label)
+
+	game_vote_list = VBoxContainer.new()
+	vbox.add_child(game_vote_list)
+
+	game_continue_box = HBoxContainer.new()
+	game_continue_box.visible = false
+	vbox.add_child(game_continue_box)
+
+	var yes_button := Button.new()
+	yes_button.text = "YES -- Continue"
+	yes_button.pressed.connect(_on_continuation_vote_pressed.bind(true))
+	game_continue_box.add_child(yes_button)
+
+	var no_button := Button.new()
+	no_button.text = "NO -- End game"
+	no_button.pressed.connect(_on_continuation_vote_pressed.bind(false))
+	game_continue_box.add_child(no_button)
+
+	game_done_button = Button.new()
+	game_done_button.text = "Done"
+	game_done_button.visible = false
+	game_done_button.pressed.connect(_leave_room)
+	vbox.add_child(game_done_button)
 
 
 func _build_sit_button(layer: CanvasLayer) -> void:
@@ -1394,6 +1489,9 @@ func _update_overhead_ui(delta: float) -> void:
 func _on_chat_send_pressed() -> void:
 	var text := chat_edit.text.strip_edges()
 	if text.is_empty():
+		return
+	if game_active and game_is_spectator:
+		_append_system_log("You're eliminated -- spectators can't speak.")
 		return
 	chat_edit.text = ""
 
@@ -1942,14 +2040,218 @@ func _on_net_room_started(room_id: String) -> void:
 	if current_room == null or current_room["room_id"] != room_id:
 		return
 	_append_system_log("The game is starting!")
-	room_timer_label.text = "Starting..."
 
 	# The lobby and the minigame share one room_instance (room.tscn), so
 	# starting the game doesn't swap scenes or move the player -- they're
-	# already seated at the table the game is about to play at.
+	# already seated at the table the game is about to play at. The waiting
+	# room_panel's job ends here; game_panel takes over for the whole match.
+	room_panel.visible = false
+	game_active = true
+	game_is_spectator = false
+	game_phase = ""
+	game_round = 0
+	game_alive_ids = []
+	_game_voted_this_phase = false
+	_game_tiebreak_candidates = []
+	game_role_label.visible = false
+	game_info_label.visible = false
+	game_continue_box.visible = false
+	game_done_button.visible = false
+	_clear_vote_list()
+	game_phase_label.text = "The game is starting..."
+	game_timer_label.text = ""
+	game_panel.visible = true
 
-	await get_tree().create_timer(3.5).timeout
-	_leave_room()
+
+func _username_for_client_id(id: String) -> String:
+	if current_room != null:
+		for m in current_room["members"]:
+			if m.get("client_id", "") == id:
+				return m.get("username", "?")
+	return "?"
+
+
+func _clear_vote_list() -> void:
+	for c in game_vote_list.get_children():
+		c.queue_free()
+
+
+# Builds one vote button per candidate in `targets` (client_ids), skipping
+# `self_id` since self-votes aren't legal; disabled instead of hidden once
+# this phase already has a vote in, so the choice stays visible.
+func _build_vote_buttons(targets: Array, self_id: String, on_pressed: Callable) -> void:
+	_clear_vote_list()
+	for id in targets:
+		if id == self_id:
+			continue
+		var b := Button.new()
+		b.text = "Vote @%s" % _username_for_client_id(id)
+		b.disabled = _game_voted_this_phase
+		b.pressed.connect(on_pressed.bind(id))
+		game_vote_list.add_child(b)
+	game_vote_list.visible = true
+
+
+func _on_cast_vote_pressed(target_id: String) -> void:
+	if current_room == null or game_is_spectator or _game_voted_this_phase:
+		return
+	_game_voted_this_phase = true
+	for b in game_vote_list.get_children():
+		b.disabled = true
+	net.cast_vote(current_room["room_id"], target_id)
+
+
+func _on_continuation_vote_pressed(yes: bool) -> void:
+	if current_room == null or game_is_spectator or _game_voted_this_phase:
+		return
+	_game_voted_this_phase = true
+	for b in game_continue_box.get_children():
+		b.disabled = true
+	net.continuation_vote(current_room["room_id"], game_round, yes)
+
+
+func _on_net_game_role(character: Dictionary, is_imposter: bool, fellow_imposters: Array) -> void:
+	var text := "You are: %s\n%s" % [character.get("name", "?"), character.get("bio", "")]
+	if is_imposter and not fellow_imposters.is_empty():
+		var names: Array = []
+		for f in fellow_imposters:
+			names.append("@%s" % f.get("username", "?"))
+		text += "\n\nWorking with: %s" % ", ".join(names)
+	game_role_label.text = text
+	game_role_label.visible = true
+
+
+func _on_net_round_start(round_num: int, alive: Array, discussion_ends_at: float) -> void:
+	game_phase = "discussion"
+	game_round = round_num
+	game_alive_ids = alive
+	_game_voted_this_phase = false
+	if client_id in alive:
+		game_is_spectator = false
+	game_phase_label.text = "Round %d -- Discussion" % round_num
+	_game_phase_end_unix = discussion_ends_at / 1000.0
+	game_info_label.visible = false
+	game_continue_box.visible = false
+	game_done_button.visible = false
+	_clear_vote_list()
+	game_vote_list.visible = false
+	if game_is_spectator:
+		_append_system_log("You are eliminated -- spectating silently.")
+
+
+func _on_net_voting_start(round_num: int, voting_ends_at: float) -> void:
+	game_phase = "voting"
+	game_round = round_num
+	_game_voted_this_phase = false
+	game_phase_label.text = "Round %d -- Vote to eliminate" % round_num
+	_game_phase_end_unix = voting_ends_at / 1000.0
+	if game_is_spectator:
+		game_vote_list.visible = false
+	else:
+		_build_vote_buttons(game_alive_ids, client_id, _on_cast_vote_pressed)
+
+
+func _on_net_round_result(round_num: int, eliminated_client_id: String, eliminated_username: String, _tally: Dictionary) -> void:
+	game_vote_list.visible = false
+	game_info_label.visible = true
+	if eliminated_client_id == "":
+		game_info_label.text = "Round %d: no one received enough votes -- nobody was eliminated." % round_num
+	else:
+		game_info_label.text = "Round %d: @%s was eliminated." % [round_num, eliminated_username]
+		if eliminated_client_id == client_id:
+			game_is_spectator = true
+
+
+func _on_net_tiebreak_start(round_num: int, candidates: Array, defense_ends_at: float) -> void:
+	game_phase = "tiebreak_defense"
+	_game_tiebreak_candidates = []
+	var names: Array = []
+	for c in candidates:
+		_game_tiebreak_candidates.append(c.get("client_id", ""))
+		names.append("@%s" % c.get("username", "?"))
+	game_phase_label.text = "Round %d -- Tie! Defend yourselves" % round_num
+	game_info_label.visible = true
+	game_info_label.text = "Tied: %s\nEveryone else decides between them next." % ", ".join(names)
+	_game_phase_end_unix = defense_ends_at / 1000.0
+	game_vote_list.visible = false
+
+
+func _on_net_tiebreak_voting_start(round_num: int, voting_ends_at: float) -> void:
+	game_phase = "tiebreak_voting"
+	_game_voted_this_phase = false
+	game_phase_label.text = "Round %d -- Revote" % round_num
+	_game_phase_end_unix = voting_ends_at / 1000.0
+	# A tied candidate can still vote for the other candidate, just not for
+	# themselves -- _build_vote_buttons already skips self_id.
+	if game_is_spectator:
+		_clear_vote_list()
+	else:
+		_build_vote_buttons(_game_tiebreak_candidates, client_id, _on_cast_vote_pressed)
+
+
+func _on_net_continuation_vote_start(after_round: int, ends_at: float) -> void:
+	game_phase = "continuation_vote"
+	game_round = after_round
+	_game_voted_this_phase = false
+	game_phase_label.text = "Continue to Round %d?" % (after_round + 1)
+	_game_phase_end_unix = ends_at / 1000.0
+	game_vote_list.visible = false
+	game_info_label.visible = false
+	if not game_is_spectator:
+		for b in game_continue_box.get_children():
+			b.disabled = false
+		game_continue_box.visible = true
+
+
+func _on_net_continuation_result(after_round: int, will_continue: bool, yes: int, no: int) -> void:
+	game_continue_box.visible = false
+	game_info_label.visible = true
+	if will_continue:
+		game_info_label.text = "Continuing (%d-%d) -- Round %d starts now." % [yes, no, after_round + 1]
+	else:
+		game_info_label.text = "The group voted to stop (%d-%d)." % [yes, no]
+
+
+func _on_net_game_over(winner: String, imposters: Array, eliminated_order: Array, vote_history: Array, characters: Dictionary) -> void:
+	game_phase = "ended"
+	game_phase_label.text = "Game over"
+	game_timer_label.text = ""
+	game_vote_list.visible = false
+	game_continue_box.visible = false
+	game_role_label.visible = false
+
+	var imposter_names: Array = []
+	for i in imposters:
+		imposter_names.append("@%s" % i.get("username", "?"))
+
+	var lines: Array = []
+	lines.append("Imposters were: %s" % ", ".join(imposter_names))
+	if client_id in imposters.map(func(i): return i.get("client_id", "")):
+		lines.append(("YOU WIN -- imposters" if winner == "imposters" else "YOU LOSE -- imposters"))
+	else:
+		lines.append(("YOU WIN" if winner == "non_imposters" else "YOU LOSE") + " -- everyone else")
+
+	if eliminated_order.is_empty():
+		lines.append("No one was eliminated.")
+	else:
+		var elim_bits: Array = []
+		for e in eliminated_order:
+			elim_bits.append("@%s (round %d)" % [e.get("username", "?"), e.get("round", 0)])
+		lines.append("Eliminated, in order: %s" % ", ".join(elim_bits))
+
+	for round_entry in vote_history:
+		var tally: Dictionary = round_entry.get("tally", {})
+		var bits: Array = []
+		for cid in tally:
+			var count: int = tally[cid]
+			if count > 0:
+				bits.append("@%s:%d" % [_username_for_client_id(cid), count])
+		var round_num: int = round_entry.get("round", 0)
+		lines.append("Round %d votes -- %s" % [round_num, ", ".join(bits) if not bits.is_empty() else "none cast"])
+
+	game_info_label.text = "\n".join(lines)
+	game_info_label.visible = true
+	game_done_button.visible = true
 
 
 func _on_net_room_closed(room_id: String, reason: String) -> void:
@@ -1964,6 +2266,10 @@ func _leave_room() -> void:
 	_room_has_table = false
 	room_panel.visible = false
 	room_vote_button.text = "Start Now"
+	game_active = false
+	game_phase = ""
+	game_is_spectator = false
+	game_panel.visible = false
 	if room_instance:
 		room_instance.queue_free()
 		room_instance = null

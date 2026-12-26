@@ -22,6 +22,17 @@ signal room_vote_update(room_id: String, votes: int, needed: int, total: int)
 signal room_started(room_id: String)
 signal room_closed(room_id: String, reason: String)
 
+# ---------- imposter game ----------
+signal game_role_received(character: Dictionary, is_imposter: bool, fellow_imposters: Array)
+signal game_round_start(round_num: int, alive: Array, discussion_ends_at: float)
+signal game_voting_start(round_num: int, voting_ends_at: float)
+signal game_round_result(round_num: int, eliminated_client_id: String, eliminated_username: String, tally: Dictionary)
+signal game_tiebreak_start(round_num: int, candidates: Array, defense_ends_at: float)
+signal game_tiebreak_voting_start(round_num: int, voting_ends_at: float)
+signal game_continuation_vote_start(after_round: int, ends_at: float)
+signal game_continuation_result(after_round: int, will_continue: bool, yes: int, no: int)
+signal game_over_received(winner: String, imposters: Array, eliminated_order: Array, vote_history: Array, characters: Dictionary)
+
 var _socket := WebSocketPeer.new()
 var _connected := false
 var _connecting := false
@@ -92,6 +103,34 @@ func _handle_packet(text: String) -> void:
 			room_started.emit(msg.get("room_id", ""))
 		"room_closed":
 			room_closed.emit(msg.get("room_id", ""), msg.get("reason", ""))
+		"game_role":
+			game_role_received.emit(msg.get("character", {}), msg.get("is_imposter", false), msg.get("fellow_imposters", []))
+		"round_start":
+			game_round_start.emit(int(msg.get("round", 0)), msg.get("alive", []), float(msg.get("discussion_ends_at", 0.0)))
+		"voting_start":
+			game_voting_start.emit(int(msg.get("round", 0)), float(msg.get("voting_ends_at", 0.0)))
+		"round_result":
+			# eliminated_client_id/username are JSON null, not omitted, when
+			# nobody received a vote -- .get()'s default only applies to a
+			# missing key, so a null value has to be coalesced explicitly.
+			var elim_id = msg.get("eliminated_client_id")
+			var elim_name = msg.get("eliminated_username")
+			game_round_result.emit(
+				int(msg.get("round", 0)),
+				elim_id if elim_id != null else "",
+				elim_name if elim_name != null else "",
+				msg.get("tally", {})
+			)
+		"tiebreak_start":
+			game_tiebreak_start.emit(int(msg.get("round", 0)), msg.get("candidates", []), float(msg.get("defense_ends_at", 0.0)))
+		"tiebreak_voting_start":
+			game_tiebreak_voting_start.emit(int(msg.get("round", 0)), float(msg.get("voting_ends_at", 0.0)))
+		"continuation_vote_start":
+			game_continuation_vote_start.emit(int(msg.get("after_round", 0)), float(msg.get("ends_at", 0.0)))
+		"continuation_result":
+			game_continuation_result.emit(int(msg.get("after_round", 0)), msg.get("continue", false), int(msg.get("yes", 0)), int(msg.get("no", 0)))
+		"game_over":
+			game_over_received.emit(msg.get("winner", ""), msg.get("imposters", []), msg.get("eliminated_order", []), msg.get("vote_history", []), msg.get("characters", {}))
 
 
 func _send(obj: Dictionary) -> void:
@@ -135,3 +174,11 @@ func respond_invite(invite_id: String, accept: bool) -> void:
 
 func vote_skip(room_id: String) -> void:
 	_send({"type": "vote_skip", "room_id": room_id})
+
+
+func cast_vote(room_id: String, target_client_id: String) -> void:
+	_send({"type": "cast_vote", "room_id": room_id, "target_client_id": target_client_id})
+
+
+func continuation_vote(room_id: String, after_round: int, yes: bool) -> void:
+	_send({"type": "continuation_vote", "room_id": room_id, "after_round": after_round, "yes": yes})

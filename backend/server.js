@@ -260,9 +260,371 @@ function handleChat(ws, msg) {
 
 const INVITE_RESPONSE_WINDOW = 15000;
 const ROOM_DURATION = 180;
-const ROOM_CLOSE_GRACE = 4000;
 const INVITE_ROUND_MIN_DELAY = 3000;
 const INVITE_ROUND_MAX_DELAY = 8000;
+
+// ---------- imposter game ----------
+//
+// A generic round/vote/imposter engine: every player gets a private fictional
+// character card; a minority share one secret shared identity (the
+// "imposters", who know each other) that the rest must deduce through
+// discussion and elimination votes. Rounds 1-3 always happen; after round 3
+// and again after round 4, survivors vote whether to keep going, and round 5
+// (if reached) is forced final with no vote after. Content (CHARACTER_POOL /
+// IMPOSTER_IDENTITY) is a separate, swappable dataset from the engine itself,
+// so a different themed game can reuse all of this by swapping just that.
+
+const DISCUSSION_DURATION = 300;
+const VOTING_DURATION = 60;
+const TIEBREAK_DEFENSE_DURATION = 30;
+const TIEBREAK_VOTE_DURATION = 45;
+const CONTINUATION_VOTE_DURATION = 30;
+const FINAL_ROUND = 5;
+const CONTINUATION_ROUNDS = new Set([3, 4]);
+const GAME_OVER_CLOSE_GRACE = 20000;
+
+const CHARACTER_POOL = [
+  { name: "The Chef", bio: "Runs the kitchen at a downtown restaurant; always smells faintly of garlic." },
+  { name: "The Photographer", bio: "Freelances for local magazines; never goes anywhere without a camera bag." },
+  { name: "The Nurse", bio: "Works night shifts at the general hospital; a light sleeper even off the clock." },
+  { name: "The Mechanic", bio: "Owns a small auto shop; can fix almost anything with a wrench and patience." },
+  { name: "The Teacher", bio: "Teaches secondary school history; strict about punctuality." },
+  { name: "The Musician", bio: "Plays guitar in a local band on weekends; day job is in accounting." },
+  { name: "The Tailor", bio: "Runs a small shop making and mending clothes; notices details others miss." },
+  { name: "The Courier", bio: "Delivers packages across town by bike; knows every shortcut in the city." },
+  { name: "The Farmer", bio: "Grows vegetables just outside the city; comes in to sell at the weekend market." },
+  { name: "The Architect", bio: "Designs buildings for a city firm; sketches on napkins out of habit." },
+];
+const IMPOSTER_IDENTITY = {
+  name: "The Undercover Agent",
+  bio: "You are secretly investigating this group for an outside agency. Blend in, answer like you belong here, and don't get caught.",
+};
+
+function shuffleInPlace(arr) {
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+function usernameFor(room, clientId) {
+  for (const ws of room.members) {
+    const info = world.get(ws);
+    if (info && info.client_id === clientId) return info.profile.username;
+  }
+  const eliminated = room.game && room.game.eliminated.find((e) => e.client_id === clientId);
+  return eliminated ? eliminated.username : "?";
+}
+
+function wsForClientId(room, clientId) {
+  for (const ws of room.members) {
+    const info = world.get(ws);
+    if (info && info.client_id === clientId) return ws;
+  }
+  return null;
+}
+
+function tallyToObj(tally) {
+  const obj = {};
+  for (const [id, count] of tally.entries()) obj[id] = count;
+  return obj;
+}
+
+// Counts votes cast for each candidate in `eligibleTargets` (a Set/Array of
+// client_ids a vote may legally point at); returns the tally plus every
+// candidate tied for the most votes (empty if nobody received any).
+function tallyVotes(votes, eligibleTargets) {
+  const eligible = eligibleTargets instanceof Set ? eligibleTargets : new Set(eligibleTargets);
+  const tally = new Map();
+  for (const id of eligible) tally.set(id, 0);
+  for (const target of votes.values()) {
+    if (target && tally.has(target)) tally.set(target, tally.get(target) + 1);
+  }
+  let max = 0;
+  for (const count of tally.values()) max = Math.max(max, count);
+  const top = max > 0 ? [...tally.entries()].filter(([, c]) => c === max).map(([id]) => id) : [];
+  return { tally, topCandidates: top };
+}
+
+// Scales with room size instead of hardcoding the illustrative 7-player,
+// 2-imposter example: roughly the same ~2/7 ratio, clamped to at least one
+// imposter and at least two non-imposters where the room is big enough for it.
+function imposterCountFor(n) {
+  const scaled = Math.round((n * 2) / 7);
+  return Math.min(Math.max(1, scaled), Math.max(1, n - 2));
+}
+
+function initGame(room) {
+  const memberInfos = [...room.members].map((ws) => world.get(ws)).filter(Boolean);
+  const ids = memberInfos.map((info) => info.client_id);
+  const shuffled = shuffleInPlace([...memberInfos]);
+  const imposterInfos = shuffled.slice(0, imposterCountFor(memberInfos.length));
+  const imposterIds = new Set(imposterInfos.map((i) => i.client_id));
+  const nonImposterInfos = shuffled.slice(imposterInfos.length);
+
+  const pool = shuffleInPlace([...CHARACTER_POOL]).slice(0, nonImposterInfos.length);
+  const roles = new Map();
+  nonImposterInfos.forEach((info, idx) => {
+    roles.set(info.client_id, { name: pool[idx].name, bio: pool[idx].bio, is_imposter: false });
+  });
+  for (const info of imposterInfos) {
+    roles.set(info.client_id, { name: IMPOSTER_IDENTITY.name, bio: IMPOSTER_IDENTITY.bio, is_imposter: true });
+  }
+
+  room.game = {
+    phase: "discussion",
+    round: 0,
+    alive: new Set(ids),
+    eliminated: [],
+    imposters: imposterIds,
+    roles,
+    votes: new Map(),
+    continuationVotes: new Map(),
+    tiebreakCandidates: [],
+    voteHistory: [],
+    phaseTimer: null,
+  };
+
+  const imposterRoster = imposterInfos.map((i) => ({ client_id: i.client_id, username: i.profile.username }));
+  for (const info of memberInfos) {
+    const ws = wsForClientId(room, info.client_id);
+    if (!ws) continue;
+    const role = roles.get(info.client_id);
+    const payload = {
+      type: "game_role",
+      room_id: room.id,
+      character: { name: role.name, bio: role.bio },
+      is_imposter: role.is_imposter,
+    };
+    if (role.is_imposter) {
+      payload.fellow_imposters = imposterRoster.filter((r) => r.client_id !== info.client_id);
+    }
+    send(ws, payload);
+  }
+}
+
+function beginRound(room, roundNum) {
+  const g = room.game;
+  g.phase = "discussion";
+  g.round = roundNum;
+  g.votes = new Map();
+  const discussionEndsAt = Date.now() + DISCUSSION_DURATION * 1000;
+  broadcastRoom(room, {
+    type: "round_start",
+    room_id: room.id,
+    round: roundNum,
+    alive: [...g.alive],
+    discussion_ends_at: discussionEndsAt,
+  });
+  g.phaseTimer = setTimeout(() => beginVoting(room), DISCUSSION_DURATION * 1000);
+}
+
+function beginVoting(room) {
+  const g = room.game;
+  g.phase = "voting";
+  const votingEndsAt = Date.now() + VOTING_DURATION * 1000;
+  broadcastRoom(room, { type: "voting_start", room_id: room.id, round: g.round, voting_ends_at: votingEndsAt });
+  g.phaseTimer = setTimeout(() => resolveVoting(room), VOTING_DURATION * 1000);
+}
+
+function resolveVoting(room) {
+  const g = room.game;
+  const { tally, topCandidates } = tallyVotes(g.votes, g.alive);
+  if (topCandidates.length === 0) {
+    g.voteHistory.push({ round: g.round, tally: tallyToObj(tally), eliminated_client_id: null, tie: false });
+    broadcastRoom(room, {
+      type: "round_result",
+      room_id: room.id,
+      round: g.round,
+      eliminated_client_id: null,
+      eliminated_username: null,
+      tally: tallyToObj(tally),
+    });
+    afterElimination(room);
+    return;
+  }
+  if (topCandidates.length > 1) {
+    beginTiebreak(room, topCandidates);
+    return;
+  }
+  eliminate(room, topCandidates[0], tally, false);
+}
+
+function beginTiebreak(room, tiedIds) {
+  const g = room.game;
+  g.phase = "tiebreak_defense";
+  g.tiebreakCandidates = tiedIds;
+  g.votes = new Map();
+  const defenseEndsAt = Date.now() + TIEBREAK_DEFENSE_DURATION * 1000;
+  broadcastRoom(room, {
+    type: "tiebreak_start",
+    room_id: room.id,
+    round: g.round,
+    candidates: tiedIds.map((id) => ({ client_id: id, username: usernameFor(room, id) })),
+    defense_ends_at: defenseEndsAt,
+  });
+  g.phaseTimer = setTimeout(() => beginTiebreakVoting(room), TIEBREAK_DEFENSE_DURATION * 1000);
+}
+
+function beginTiebreakVoting(room) {
+  const g = room.game;
+  g.phase = "tiebreak_voting";
+  const votingEndsAt = Date.now() + TIEBREAK_VOTE_DURATION * 1000;
+  broadcastRoom(room, { type: "tiebreak_voting_start", room_id: room.id, round: g.round, voting_ends_at: votingEndsAt });
+  g.phaseTimer = setTimeout(() => resolveTiebreakVoting(room), TIEBREAK_VOTE_DURATION * 1000);
+}
+
+function resolveTiebreakVoting(room) {
+  const g = room.game;
+  const { tally, topCandidates } = tallyVotes(g.votes, g.tiebreakCandidates);
+  // Nobody voted, or the revote tied again: pick randomly among the tied
+  // candidates rather than looping the defense/revote cycle forever -- the
+  // spec doesn't cover a repeated tie, and a game that can stall is worse
+  // than one that resolves it arbitrarily in that rare case.
+  const pick =
+    topCandidates.length === 1
+      ? topCandidates[0]
+      : (topCandidates.length > 0 ? topCandidates : g.tiebreakCandidates)[
+          Math.floor(Math.random() * (topCandidates.length > 0 ? topCandidates.length : g.tiebreakCandidates.length))
+        ];
+  eliminate(room, pick, tally, true);
+}
+
+function eliminate(room, clientId, tally, wasTie) {
+  const g = room.game;
+  g.alive.delete(clientId);
+  const username = usernameFor(room, clientId);
+  g.eliminated.push({ client_id: clientId, username, round: g.round });
+  g.voteHistory.push({ round: g.round, tally: tallyToObj(tally), eliminated_client_id: clientId, tie: wasTie });
+  broadcastRoom(room, {
+    type: "round_result",
+    room_id: room.id,
+    round: g.round,
+    eliminated_client_id: clientId,
+    eliminated_username: username,
+    tally: tallyToObj(tally),
+  });
+  afterElimination(room);
+}
+
+// Ends the game the moment its outcome is already decided (every imposter
+// caught, or no non-imposter left to catch them) instead of grinding through
+// remaining rounds/continuation votes the spec never needed to address
+// because the illustrative 7-player example assumes it plays out normally.
+function checkEarlyEnd(room) {
+  const g = room.game;
+  const aliveImposters = [...g.alive].filter((id) => g.imposters.has(id));
+  const aliveNonImposters = [...g.alive].filter((id) => !g.imposters.has(id));
+  return aliveImposters.length === 0 || aliveNonImposters.length === 0;
+}
+
+function afterElimination(room) {
+  const g = room.game;
+  if (checkEarlyEnd(room)) {
+    endGame(room);
+    return;
+  }
+  if (g.round >= FINAL_ROUND) {
+    endGame(room);
+    return;
+  }
+  if (CONTINUATION_ROUNDS.has(g.round)) {
+    beginContinuationVote(room);
+    return;
+  }
+  beginRound(room, g.round + 1);
+}
+
+function beginContinuationVote(room) {
+  const g = room.game;
+  g.phase = "continuation_vote";
+  g.continuationVotes = new Map();
+  const endsAt = Date.now() + CONTINUATION_VOTE_DURATION * 1000;
+  broadcastRoom(room, { type: "continuation_vote_start", room_id: room.id, after_round: g.round, ends_at: endsAt });
+  g.phaseTimer = setTimeout(() => resolveContinuationVote(room), CONTINUATION_VOTE_DURATION * 1000);
+}
+
+function resolveContinuationVote(room) {
+  const g = room.game;
+  let yes = 0;
+  let no = 0;
+  for (const v of g.continuationVotes.values()) {
+    if (v) yes++;
+    else no++;
+  }
+  // A non-majority (including an exact tie) ends the game rather than
+  // continuing, since "the majority votes YES" is the spec's stated bar.
+  const willContinue = yes > no;
+  broadcastRoom(room, { type: "continuation_result", room_id: room.id, after_round: g.round, continue: willContinue, yes, no });
+  if (!willContinue) {
+    endGame(room);
+    return;
+  }
+  beginRound(room, g.round + 1);
+}
+
+function endGame(room) {
+  const g = room.game;
+  g.phase = "ended";
+  const winner = [...g.alive].some((id) => g.imposters.has(id)) ? "imposters" : "non_imposters";
+  const imposterRoster = [...g.imposters].map((id) => ({ client_id: id, username: usernameFor(room, id) }));
+  const characters = {};
+  for (const [id, role] of g.roles.entries()) {
+    characters[id] = { client_id: id, username: usernameFor(room, id), name: role.name, bio: role.bio, is_imposter: role.is_imposter };
+  }
+  broadcastRoom(room, {
+    type: "game_over",
+    room_id: room.id,
+    winner,
+    imposters: imposterRoster,
+    eliminated_order: g.eliminated,
+    vote_history: g.voteHistory,
+    characters,
+  });
+  clearTimeout(room.timer);
+  setTimeout(() => closeRoom(room.id), GAME_OVER_CLOSE_GRACE);
+}
+
+function handleCastVote(ws, msg) {
+  const info = world.get(ws);
+  if (!info || !info.roomId) return;
+  const room = rooms.get(info.roomId);
+  if (!room || !room.game) return;
+  const g = room.game;
+  if (!g.alive.has(info.client_id)) return; // eliminated players are spectators
+  const target = typeof msg.target_client_id === "string" ? msg.target_client_id : "";
+  if (target === info.client_id) return; // no self-votes
+
+  if (g.phase === "voting") {
+    if (target && !g.alive.has(target)) return;
+  } else if (g.phase === "tiebreak_voting") {
+    if (target && !g.tiebreakCandidates.includes(target)) return;
+  } else {
+    return;
+  }
+
+  g.votes.set(info.client_id, target || null);
+  if (g.votes.size >= g.alive.size) {
+    clearTimeout(g.phaseTimer);
+    if (g.phase === "voting") resolveVoting(room);
+    else resolveTiebreakVoting(room);
+  }
+}
+
+function handleContinuationVote(ws, msg) {
+  const info = world.get(ws);
+  if (!info || !info.roomId) return;
+  const room = rooms.get(info.roomId);
+  if (!room || !room.game || room.game.phase !== "continuation_vote") return;
+  const g = room.game;
+  if (!g.alive.has(info.client_id)) return;
+  g.continuationVotes.set(info.client_id, !!msg.yes);
+  if (g.continuationVotes.size >= g.alive.size) {
+    clearTimeout(g.phaseTimer);
+    resolveContinuationVote(room);
+  }
+}
 
 let roomSeq = 0;
 function nextRoomOrigin() {
@@ -375,7 +737,8 @@ function startRoom(roomId) {
   if (!room || room.started) return;
   room.started = true;
   broadcastRoom(room, { type: "room_started", room_id: roomId });
-  setTimeout(() => closeRoom(roomId), ROOM_CLOSE_GRACE);
+  initGame(room);
+  beginRound(room, 1);
 }
 
 function closeRoom(roomId) {
@@ -439,8 +802,36 @@ async function handleLeave(ws) {
           if (memberInfo) memberInfo.roomId = null;
         }
         rooms.delete(info.roomId);
+      } else if (room.game && room.game.phase !== "ended") {
+        handleMidGameDeparture(room, info.client_id);
       }
     }
+  }
+}
+
+// A disconnect mid-game is treated like any other drop from "alive" -- the
+// departing player simply stops being able to affect the outcome, the same
+// as if they'd gone silent. Re-checks the win condition immediately (their
+// leaving can decide it on its own) and, if the current vote was waiting on
+// them, resolves it now instead of running out the clock.
+function handleMidGameDeparture(room, clientId) {
+  const g = room.game;
+  g.alive.delete(clientId);
+  g.votes.delete(clientId);
+  g.continuationVotes.delete(clientId);
+
+  if (checkEarlyEnd(room)) {
+    clearTimeout(g.phaseTimer);
+    endGame(room);
+    return;
+  }
+  if ((g.phase === "voting" || g.phase === "tiebreak_voting") && g.votes.size >= g.alive.size) {
+    clearTimeout(g.phaseTimer);
+    if (g.phase === "voting") resolveVoting(room);
+    else resolveTiebreakVoting(room);
+  } else if (g.phase === "continuation_vote" && g.continuationVotes.size >= g.alive.size) {
+    clearTimeout(g.phaseTimer);
+    resolveContinuationVote(room);
   }
 }
 
@@ -461,6 +852,8 @@ const handlers = {
   chat: handleChat,
   invite_response: handleInviteResponse,
   vote_skip: handleVoteSkip,
+  cast_vote: handleCastVote,
+  continuation_vote: handleContinuationVote,
 };
 
 const httpServer = http.createServer((req, res) => {
