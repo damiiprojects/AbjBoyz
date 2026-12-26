@@ -14,8 +14,14 @@ const CLIENT_ID_PATH := "user://client_id.txt"
 const STATE_SEND_INTERVAL := 0.1
 
 const OUTFIT_NAMES := {
-	"male": ["Casual", "Casual2", "Worker", "Suit", "Beach"],
-	"female": ["Casual", "Formal", "Worker", "Punk", "Soldier"],
+	"male": [
+		"Casual", "Casual2", "Worker", "Suit", "Beach",
+		"Adventurer", "Farmer", "King", "Punk", "SpaceSuit", "Swat",
+	],
+	"female": [
+		"Casual", "Formal", "Worker", "Punk", "Soldier",
+		"Adventurer", "Medieval", "SciFi", "Suit", "Witch",
+	],
 }
 
 const NAME_POOL := [
@@ -30,6 +36,7 @@ const GAME_CAM_OFFSET := Vector3(0, 12, 9.5)
 const CAM_ZOOM_MIN := 0.55
 const CAM_ZOOM_MAX := 2.0
 const CAM_ZOOM_WHEEL_STEP := 0.1
+const CAM_DRAG_YAW_SPEED := 0.3
 const PHONE_CORNER_RADIUS := 54
 const PHONE_BEZEL_PX := 10
 const PHONE_ASPECT := 2.15
@@ -45,6 +52,11 @@ const CHAR_CUSTOMIZATION_POSITION := Vector3(0, 0, -500)
 const SIT_KEYWORDS := ["chair", "stool", "bench", "sofa", "couch"]
 const SIT_RANGE := 2.2
 const SIT_FRONT_DOT := 0.45
+
+# game-room camera: any instanced scene whose file name contains one of
+# these words is treated as the table the room's camera should center on
+# instead of the player, the same auto-detect approach SIT_KEYWORDS uses.
+const TABLE_KEYWORDS := ["table"]
 
 enum State { MENU, USERNAME, GENDER, PREVIEW, GAME }
 
@@ -85,10 +97,24 @@ var _pinch_touches := {}
 var _pinch_start_distance := 0.0
 var _pinch_start_zoom := 1.0
 
+# camera orbit: yaw (degrees) the player has dragged the camera around the
+# focus point (the player normally, or the room's table while in a room --
+# see _camera_focus_position()). Single-finger drag (touch) or a left-mouse
+# drag (desktop), started outside the joystick's own screen area so moving
+# the character and looking around never fight over the same drag.
+var _cam_yaw := 0.0
+var _cam_dragging := false
+var _cam_drag_touch_index := -1
+
 # pending signup state
 var pending_username := ""
 var pending_gender := "male"
 var pending_profile := {}
+# The backend's players table/profile schema doesn't have a clothing-color
+# column yet, so it can't round-trip through account creation or be relayed
+# to other players the way gender/outfit/skin/hair can -- kept client-side
+# only and applied directly in _enter_game() instead of via saved_profile.
+var pending_clothing_color_name := ""
 
 # ui
 var menu_panel: Control
@@ -122,6 +148,11 @@ var current_room: Variant = null
 var room_instance: Node3D = null
 var pre_room_position := Vector3.ZERO
 var pre_room_rotation := 0.0
+# While seated in a room, the camera orbits the table instead of the player
+# (who can't move anyway -- see player.gd's is_sitting guard), so everyone
+# at the table stays in view regardless of which seat each player landed in.
+var _room_has_table := false
+var _room_table_pos := Vector3.ZERO
 
 var invite_panel: PanelContainer
 var invite_timer_label: Label
@@ -180,9 +211,11 @@ func _process(delta: float) -> void:
 			preview_pivot.rotate_y(delta * TURNTABLE_SPEED)
 		State.GAME:
 			if player:
-				var target := player.global_position + GAME_CAM_OFFSET * cam_zoom
+				player.camera_yaw_deg = _cam_yaw
+				var focus := _camera_focus_position()
+				var target := focus + _camera_offset()
 				game_cam.global_position = game_cam.global_position.lerp(target, clamp(delta * 6.0, 0.0, 1.0))
-				game_cam.look_at(player.global_position + Vector3(0, 1.2, 0), Vector3.UP)
+				game_cam.look_at(focus + Vector3(0, 1.2, 0), Vector3.UP)
 				_state_send_accum += delta
 				if _state_send_accum >= STATE_SEND_INTERVAL:
 					_state_send_accum = 0.0
@@ -237,21 +270,44 @@ func _input(event: InputEvent) -> void:
 			if _pinch_touches.size() == 2:
 				_pinch_start_distance = _pinch_touch_distance()
 				_pinch_start_zoom = cam_zoom
+				# A second finger joining turns this into a pinch-zoom
+				# gesture, not a look-around drag -- stop rotating the
+				# camera with whichever finger touched down first.
+				_cam_dragging = false
+				_cam_drag_touch_index = -1
+			elif _pinch_touches.size() == 1 and not _in_joystick_area(t.position):
+				_cam_dragging = true
+				_cam_drag_touch_index = t.index
 		else:
 			_pinch_touches.erase(t.index)
+			if t.index == _cam_drag_touch_index:
+				_cam_dragging = false
+				_cam_drag_touch_index = -1
 	elif event is InputEventScreenDrag:
 		var d := event as InputEventScreenDrag
-		if _pinch_touches.has(d.index):
+		if _pinch_touches.size() == 2 and _pinch_touches.has(d.index):
 			_pinch_touches[d.index] = d.position
-			if _pinch_touches.size() == 2 and _pinch_start_distance > 0.0:
+			if _pinch_start_distance > 0.0:
 				var ratio := _pinch_start_distance / maxf(_pinch_touch_distance(), 1.0)
 				cam_zoom = clampf(_pinch_start_zoom * ratio, CAM_ZOOM_MIN, CAM_ZOOM_MAX)
+		elif _pinch_touches.has(d.index):
+			_pinch_touches[d.index] = d.position
+		if _cam_dragging and d.index == _cam_drag_touch_index:
+			_cam_yaw -= d.relative.x * CAM_DRAG_YAW_SPEED
 	elif event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
-		if mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_UP:
+		if mb.button_index == MOUSE_BUTTON_LEFT:
+			if mb.pressed and not _in_joystick_area(mb.position):
+				_cam_dragging = true
+			elif not mb.pressed:
+				_cam_dragging = false
+		elif mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_UP:
 			cam_zoom = clampf(cam_zoom - CAM_ZOOM_WHEEL_STEP, CAM_ZOOM_MIN, CAM_ZOOM_MAX)
 		elif mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			cam_zoom = clampf(cam_zoom + CAM_ZOOM_WHEEL_STEP, CAM_ZOOM_MIN, CAM_ZOOM_MAX)
+	elif event is InputEventMouseMotion and _cam_dragging:
+		var mm := event as InputEventMouseMotion
+		_cam_yaw -= mm.relative.x * CAM_DRAG_YAW_SPEED
 
 
 func _pinch_touch_distance() -> float:
@@ -259,6 +315,14 @@ func _pinch_touch_distance() -> float:
 	if positions.size() < 2:
 		return 0.0
 	return (positions[0] as Vector2).distance_to(positions[1] as Vector2)
+
+
+# The joystick occupies the bottom-left of the screen (see _process()'s own
+# layout for it); a drag starting there is the player moving their
+# character, never an attempt to look around, so camera-drag must ignore it.
+func _in_joystick_area(pos: Vector2) -> bool:
+	var vp_size := get_viewport().get_visible_rect().size
+	return pos.x <= vp_size.x * 0.6 and pos.y >= vp_size.y * 0.5
 
 
 func _load_or_create_client_id() -> String:
@@ -361,6 +425,35 @@ func _refresh_sittable_chairs() -> void:
 	_collect_sittable(room_instance, _sittable_chairs)
 	_sit_target = null
 	_seated_chair = null
+
+
+# Only the chairs placed directly under `root` (not main_map's too), in
+# scene order -- used to assign room members to seats by index, the same
+# deterministic order every connected client sees since room.tscn's chairs
+# are fixed in the scene file.
+func _collect_sittable_under(root: Node) -> Array:
+	var out: Array = []
+	_collect_sittable(root, out)
+	return out
+
+
+# The first instanced sub-scene under `root` whose file name matches
+# TABLE_KEYWORDS, the same auto-detect approach _collect_sittable uses for
+# chairs -- the point the room's camera centers on while players are seated.
+func _find_table(root: Node) -> Node3D:
+	if root == null:
+		return null
+	for child in root.get_children():
+		var path := child.scene_file_path
+		if path != "":
+			var file_name := path.get_file().to_lower()
+			for kw in TABLE_KEYWORDS:
+				if kw in file_name:
+					return child
+		var found := _find_table(child)
+		if found:
+			return found
+	return null
 
 
 func _world_aabb(node: Node, xform: Transform3D, box: AABB) -> AABB:
@@ -747,6 +840,11 @@ func _build_sit_button(layer: CanvasLayer) -> void:
 
 func _on_sit_button_pressed() -> void:
 	if player.is_sitting:
+		# Locked in for the whole room session -- see _update_sit_prompt(),
+		# which already keeps the button hidden in this case; this guard is
+		# just so a stale click can't sneak a stand-up through regardless.
+		if current_room != null:
+			return
 		player.stand()
 		if _seated_chair and is_instance_valid(_seated_chair):
 			player.global_position = _estimate_stand_position(_seated_chair)
@@ -760,8 +858,14 @@ func _on_sit_button_pressed() -> void:
 
 # Shows/hides the sit button each frame based on whether a sittable chair
 # is close by and roughly in front of the player (not behind or to the
-# side), or switches it to "Stand" once the player is seated.
+# side), or switches it to "Stand" once the player is seated. Hidden
+# entirely while in a room: everyone is auto-seated there and stays seated
+# for the whole session, so there's nothing for the button to offer.
 func _update_sit_prompt() -> void:
+	if current_room != null:
+		sit_button.visible = false
+		_sit_target = null
+		return
 	if player.is_sitting:
 		sit_button.text = "Stand"
 		sit_button.visible = true
@@ -1113,10 +1217,15 @@ func _make_app_icon(label_text: String, color: Color, enabled: bool, on_pressed:
 	return wrap
 
 
-func _make_nametag(username: String) -> PanelContainer:
+const NAMETAG_COLOR_SELF := Color(0.18, 0.7, 0.3, 0.9)
+const NAMETAG_COLOR_OTHER := Color(0.15, 0.45, 0.95, 0.9)
+const NAMETAG_COLOR_NPC := Color(0.45, 0.45, 0.48, 0.9)
+
+
+func _make_nametag(username: String, bg_color: Color) -> PanelContainer:
 	var panel := PanelContainer.new()
 	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(0.15, 0.45, 0.95, 0.9)
+	sb.bg_color = bg_color
 	sb.set_corner_radius_all(14)
 	sb.content_margin_left = 18
 	sb.content_margin_right = 18
@@ -1157,10 +1266,14 @@ func _make_chat_bubble(text: String, is_dm: bool = false) -> PanelContainer:
 	return panel
 
 
-func _register_nametag(id: String, username: String, target: Node3D) -> void:
+# kind is "player" (default -- colored green for this client's own player,
+# blue for every other real player) or "npc" (gray); no NPCs exist in the
+# game yet, but this keeps the nametag ready for whenever one is added.
+func _register_nametag(id: String, username: String, target: Node3D, kind: String = "player") -> void:
 	if nametags.has(id):
 		nametags[id]["node"].queue_free()
-	var panel := _make_nametag(username)
+	var color := NAMETAG_COLOR_NPC if kind == "npc" else (NAMETAG_COLOR_SELF if id == "__local__" else NAMETAG_COLOR_OTHER)
+	var panel := _make_nametag(username, color)
 	ui_layer.add_child(panel)
 	nametags[id] = {"node": panel, "target": target}
 
@@ -1445,6 +1558,8 @@ func _randomize_preview() -> void:
 	var skin_tone_name: String = skin_keys[rng.randi_range(0, skin_keys.size() - 1)]
 	var hair_keys: Array = CharacterInstanceScript.HAIR_COLORS.keys()
 	var hair_color_name: String = hair_keys[rng.randi_range(0, hair_keys.size() - 1)]
+	var clothing_keys: Array = CharacterInstanceScript.CLOTHING_COLORS.keys()
+	var clothing_color_name: String = clothing_keys[rng.randi_range(0, clothing_keys.size() - 1)]
 
 	preview_char = Node3D.new()
 	preview_char.set_script(CharacterInstanceScript)
@@ -1452,8 +1567,10 @@ func _randomize_preview() -> void:
 	preview_char.outfit_name = outfit_name
 	preview_char.skin_tone_name = skin_tone_name
 	preview_char.hair_color_name = hair_color_name
+	preview_char.clothing_color_name = clothing_color_name
 	preview_char_root.add_child(preview_char)
 
+	pending_clothing_color_name = clothing_color_name
 	pending_profile = {
 		"username": pending_username,
 		"gender": pending_gender,
@@ -1547,6 +1664,7 @@ func _enter_game(profile: Dictionary) -> void:
 	char_inst.outfit_name = profile["outfit_name"]
 	char_inst.skin_tone_name = profile["skin_tone_name"]
 	char_inst.hair_color_name = profile["hair_color_name"]
+	char_inst.clothing_color_name = pending_clothing_color_name
 	player.add_child(char_inst)
 
 	add_child(player)
@@ -1643,8 +1761,25 @@ func _dismiss_invite_popup(accept: bool) -> void:
 func _snap_game_cam() -> void:
 	if not player:
 		return
-	game_cam.global_position = player.global_position + GAME_CAM_OFFSET * cam_zoom
-	game_cam.look_at(player.global_position + Vector3(0, 1.2, 0), Vector3.UP)
+	var focus := _camera_focus_position()
+	game_cam.global_position = focus + _camera_offset()
+	game_cam.look_at(focus + Vector3(0, 1.2, 0), Vector3.UP)
+
+
+# The point the game camera orbits and looks toward: normally the player,
+# but the middle of the table while seated in a room, so the whole table
+# (everyone at it, not just whichever seat this player landed in) stays in
+# view instead of the camera following this player's one fixed seat.
+func _camera_focus_position() -> Vector3:
+	if current_room != null and _room_has_table:
+		return _room_table_pos
+	return player.global_position
+
+
+# GAME_CAM_OFFSET rotated by however far the player has dragged the camera
+# around the focus point (see _cam_yaw) and scaled by the current zoom.
+func _camera_offset() -> Vector3:
+	return GAME_CAM_OFFSET.rotated(Vector3.UP, deg_to_rad(_cam_yaw)) * cam_zoom
 
 
 func _room_member_index(members: Array) -> int:
@@ -1655,11 +1790,14 @@ func _room_member_index(members: Array) -> int:
 
 
 # room.tscn is instanced fresh per concurrent group of players, each at its
-# own server-provided origin so simultaneous games never overlap; members are
-# placed on the instance's Marker3D spawn points (freely editable in the
-# scene) rather than a hardcoded layout. The same instance stays in place for
-# both the waiting lobby and the started minigame (see _on_net_room_started),
-# so there's no scene swap or re-teleport when the game starts.
+# own server-provided origin so simultaneous games never overlap. Every
+# member is seated immediately at one of the room's own chairs (by their
+# stable index among the room's members, so every connected client puts the
+# same member in the same chair) instead of standing at a spawn marker, and
+# can't stand back up until the room closes -- the whole game is meant to be
+# played sitting around the table. The same instance stays in place for both
+# the waiting lobby and the started minigame (see _on_net_room_started), so
+# there's no scene swap or re-teleport when the game starts.
 func _on_net_room_joined(room_id: String, members: Array, duration_sec: float, origin: Dictionary) -> void:
 	if not player:
 		return
@@ -1676,19 +1814,38 @@ func _on_net_room_joined(room_id: String, members: Array, duration_sec: float, o
 	room_instance.position = origin_pos
 	_refresh_sittable_chairs()
 
+	# Set before seating/snapping the camera below: _camera_focus_position()
+	# needs current_room and _room_has_table already in place to center on
+	# the table rather than the player for this very first snap.
+	current_room = {"room_id": room_id, "time_left": duration_sec, "members": members, "origin": origin_pos}
+	var table := _find_table(room_instance)
+	_room_has_table = table != null
+	_room_table_pos = table.global_position if table else origin_pos
+
 	var my_index := _room_member_index(members)
-	player.stand()
-	player.global_position = origin_pos + _spawn_point_position(room_instance, my_index)
-	player.rotation.y = 0.0
+	var room_chairs := _collect_sittable_under(room_instance)
+	if room_chairs.is_empty():
+		# No chairs placed in this room -- fall back to the old
+		# stand-at-a-spawn-marker behavior rather than leaving the player
+		# stranded with nowhere to sit.
+		player.stand()
+		player.global_position = origin_pos + _spawn_point_position(room_instance, my_index)
+		player.rotation.y = 0.0
+	else:
+		var chair: Node3D = room_chairs[my_index % room_chairs.size()]
+		var seat := _estimate_seat(chair)
+		player.sit(seat["position"], seat["yaw"])
+		_seated_chair = chair
 	net.send_state(player.global_position.x, player.global_position.y, player.global_position.z, player.rotation.y, player.anim_name)
 	_snap_game_cam()
+	joystick.visible = false
+	_update_sit_prompt()
 
 	var names: Array = []
 	for m in members:
 		names.append("@%s" % m.get("username", "?"))
 	room_members_label.text = "With: %s" % ", ".join(names)
 
-	current_room = {"room_id": room_id, "time_left": duration_sec, "members": members, "origin": origin_pos}
 	room_vote_button.text = "Start Now"
 	room_panel.visible = true
 	_append_system_log("Teleported to a waiting room with %d player(s)." % members.size())
@@ -1714,7 +1871,7 @@ func _on_net_room_started(room_id: String) -> void:
 
 	# The lobby and the minigame share one room_instance (room.tscn), so
 	# starting the game doesn't swap scenes or move the player -- they're
-	# already standing in the room that's about to play.
+	# already seated at the table the game is about to play at.
 
 	await get_tree().create_timer(3.5).timeout
 	_leave_room()
@@ -1729,15 +1886,18 @@ func _on_net_room_closed(room_id: String, reason: String) -> void:
 
 func _leave_room() -> void:
 	current_room = null
+	_room_has_table = false
 	room_panel.visible = false
 	room_vote_button.text = "Start Now"
 	if room_instance:
 		room_instance.queue_free()
 		room_instance = null
 	_refresh_sittable_chairs()
+	joystick.visible = true
 	if player:
 		player.stand()
 		player.global_position = pre_room_position
 		player.rotation.y = pre_room_rotation
 		net.send_state(player.global_position.x, player.global_position.y, player.global_position.z, player.rotation.y, player.anim_name)
 		_snap_game_cam()
+	_update_sit_prompt()

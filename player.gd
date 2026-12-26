@@ -8,6 +8,13 @@ var character_inst: Node3D
 var joystick: Control
 var anim_name := ""
 var is_sitting := false
+# Degrees main.gd's game camera has been orbited around the player (see
+# main.gd's _cam_yaw); kept in sync every frame while in State.GAME. Input is
+# rotated by this before becoming a world-space move direction, so "forward"
+# on the stick always pushes the player away from the camera -- the camera
+# drag-to-look feature would otherwise silently detach movement from view,
+# since the stick's raw axes are fixed to world space.
+var camera_yaw_deg := 0.0
 
 
 func sit(seat_position: Vector3, seat_yaw: float) -> void:
@@ -51,6 +58,7 @@ func _physics_process(delta: float) -> void:
 	var move_dir := Vector3(input_vec.x, 0.0, input_vec.y)
 
 	if move_dir.length() > 0.05:
+		move_dir = move_dir.rotated(Vector3.UP, deg_to_rad(camera_yaw_deg))
 		velocity.x = move_dir.x * SPEED
 		velocity.z = move_dir.z * SPEED
 		var target_yaw := atan2(move_dir.x, move_dir.z)

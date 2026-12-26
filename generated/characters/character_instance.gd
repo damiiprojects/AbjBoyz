@@ -16,28 +16,71 @@ const MALE_OUTFIT_FOLDER := {
 const PARTS := ["Head", "Body", "Legs", "Feet"]
 
 const SKIN_TONES := {
+	"Golden Amber": Color(0.80, 0.60, 0.42),
 	"Caramel": Color(0.75, 0.55, 0.40),
 	"Honey Brown": Color(0.65, 0.46, 0.32),
+	"Copper": Color(0.62, 0.40, 0.26),
 	"Chestnut": Color(0.55, 0.37, 0.25),
+	"Toffee": Color(0.50, 0.33, 0.21),
 	"Chocolate": Color(0.42, 0.27, 0.18),
+	"Mahogany": Color(0.38, 0.23, 0.15),
+	"Walnut": Color(0.34, 0.21, 0.14),
 	"Dark Chocolate": Color(0.30, 0.19, 0.13),
+	"Espresso": Color(0.24, 0.15, 0.10),
+	"Deep Umber": Color(0.21, 0.13, 0.09),
 	"Ebony": Color(0.18, 0.12, 0.09),
+	"Deep Ebony": Color(0.13, 0.08, 0.06),
 }
 
 const HAIR_COLORS := {
 	"Black": Color(0.05, 0.05, 0.07),
+	"Jet Black": Color(0.02, 0.02, 0.03),
+	"Dark Brown": Color(0.22, 0.13, 0.08),
 	"Brown": Color(0.35, 0.2, 0.12),
+	"Chestnut": Color(0.45, 0.26, 0.14),
+	"Auburn": Color(0.5, 0.22, 0.1),
+	"Copper": Color(0.68, 0.35, 0.13),
+	"Ginger": Color(0.78, 0.42, 0.18),
+	"Honey Blonde": Color(0.78, 0.6, 0.3),
 	"Blonde": Color(0.85, 0.72, 0.35),
-	"Pink": Color(0.9, 0.5, 0.7),
-	"Blue": Color(0.25, 0.45, 0.85),
+	"Burgundy": Color(0.4, 0.08, 0.15),
 	"Red": Color(0.7, 0.15, 0.15),
+	"Pink": Color(0.9, 0.5, 0.7),
+	"Hot Pink": Color(0.95, 0.2, 0.55),
+	"Lavender": Color(0.75, 0.6, 0.9),
+	"Purple": Color(0.5, 0.2, 0.75),
+	"Blue": Color(0.25, 0.45, 0.85),
+	"Navy": Color(0.1, 0.15, 0.4),
+	"Teal": Color(0.1, 0.55, 0.55),
+	"Green": Color(0.2, 0.55, 0.25),
+	"Orange": Color(0.9, 0.45, 0.1),
 	"Silver": Color(0.8, 0.8, 0.85),
+	"Ash Gray": Color(0.55, 0.55, 0.58),
+}
+
+const CLOTHING_COLORS := {
+	"White": Color(0.92, 0.92, 0.9),
+	"Black": Color(0.08, 0.08, 0.09),
+	"Gray": Color(0.5, 0.5, 0.52),
+	"Navy": Color(0.12, 0.17, 0.35),
+	"Blue": Color(0.2, 0.4, 0.75),
+	"Teal": Color(0.1, 0.5, 0.5),
+	"Green": Color(0.2, 0.5, 0.25),
+	"Olive": Color(0.45, 0.46, 0.2),
+	"Red": Color(0.7, 0.15, 0.15),
+	"Maroon": Color(0.45, 0.1, 0.15),
+	"Orange": Color(0.85, 0.45, 0.1),
+	"Yellow": Color(0.9, 0.78, 0.2),
+	"Purple": Color(0.45, 0.2, 0.6),
+	"Pink": Color(0.85, 0.45, 0.6),
+	"Brown": Color(0.4, 0.27, 0.15),
 }
 
 @export var gender := "male"
 @export var outfit_name := "Casual"
 @export var skin_tone_name := "Chocolate"
 @export var hair_color_name := "Black"
+@export var clothing_color_name := ""
 
 var part_insts := {}
 var skeleton: Skeleton3D
@@ -99,6 +142,7 @@ func build() -> void:
 
 	_apply_skin_tone()
 	_apply_hair_color()
+	_apply_clothing_color()
 
 	# This rig's own rest pose holds an arm raised, so a freshly built
 	# character must never be left showing it -- start in the relaxed
@@ -477,3 +521,38 @@ func _apply_hair_color() -> void:
 	if part_insts.has("Head"):
 		for mi in part_insts["Head"]:
 			_tint_surfaces_under(mi, "hair", HAIR_COLORS.get(hair_color_name, HAIR_COLORS["Black"]))
+
+
+# Each outfit's own materials are named inconsistently across this asset pack
+# -- some by garment ("Suit", "Tie"), some by their original color ("Purple",
+# "White") -- so there's no single keyword to match the way "skin"/"hair"
+# work above. Recoloring every material that isn't skin is the one rule that
+# holds for any outfit: it overwrites the whole outfit with one chosen color
+# rather than picking out individual garment pieces, which is a deliberate
+# simplification, not an oversight. An empty clothing_color_name (the
+# default) leaves every outfit showing its own original colors untouched.
+func _apply_clothing_color() -> void:
+	if clothing_color_name == "" or not CLOTHING_COLORS.has(clothing_color_name):
+		return
+	var color: Color = CLOTHING_COLORS[clothing_color_name]
+	for part in ["Body", "Legs", "Feet"]:
+		if not part_insts.has(part):
+			continue
+		for mi in part_insts[part]:
+			_tint_surfaces_excluding(mi, "skin", color)
+
+
+func _tint_surfaces_excluding(root: Node, keyword: String, color: Color) -> void:
+	if root == null:
+		return
+	if root is MeshInstance3D:
+		var mi: MeshInstance3D = root as MeshInstance3D
+		if mi.mesh:
+			for i in range(mi.mesh.get_surface_count()):
+				var mat: Material = mi.mesh.surface_get_material(i)
+				if mat and not (keyword.to_lower() in mat.resource_name.to_lower()):
+					var dup: Material = mat.duplicate()
+					dup.albedo_color = color
+					mi.set_surface_override_material(i, dup)
+	for c in root.get_children():
+		_tint_surfaces_excluding(c, keyword, color)

@@ -16,6 +16,10 @@ func setup(profile: Dictionary) -> void:
 	char_inst.outfit_name = profile.get("outfit_name", "Casual")
 	char_inst.skin_tone_name = profile.get("skin_tone_name", "Chocolate")
 	char_inst.hair_color_name = profile.get("hair_color_name", "Black")
+	# Not yet part of the backend's player profile schema, so another
+	# player's chosen clothing color never actually reaches here today; this
+	# just means it starts working for free once that column exists.
+	char_inst.clothing_color_name = profile.get("clothing_color_name", "")
 	add_child(char_inst)
 
 
