@@ -45,6 +45,7 @@ var anim_player: AnimationPlayer
 
 # How far the thigh pitches forward, from its resting hang, to sit on a seat.
 const SIT_HIP_PITCH_DEG := 90.0
+const SIT_KNEE_INWARD_FRAC := 0.35
 
 var _leg_bones := {}
 var _sit_hip_drop := 0.9
@@ -168,6 +169,15 @@ func sit_pose() -> void:
 		var new_lower_basis: Basis = lower_rest.basis
 		var new_ankle_pos: Vector3 = new_knee_pos + down * b["lower_len"]
 		var new_foot_pos: Vector3 = new_ankle_pos + b["foot_offset"]
+
+		# Pull the knee/ankle/foot in toward the midline: a standing-width
+		# stance is wide enough to poke a foot past a narrow chair's seat on
+		# one side, and seated knees sit closer together than standing hips.
+		var hip_lateral_sign := signf((upper_rest.origin - body_rest.origin).dot(lateral))
+		var inward: Vector3 = lateral * hip_lateral_sign * (b["upper_len"] * SIT_KNEE_INWARD_FRAC)
+		new_knee_pos -= inward
+		new_ankle_pos -= inward
+		new_foot_pos -= inward
 
 		skeleton.set_bone_pose_rotation(b["upper_idx"], (body_rest.basis.inverse() * new_upper_basis).get_rotation_quaternion())
 
