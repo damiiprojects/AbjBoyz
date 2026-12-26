@@ -42,7 +42,7 @@ _subresources={
 "carpet": {
 "use_external/enabled": true,
 "use_external/fallback_path": "res://assets/Leather027_1K-JPG/Leather027_1K-JPG.tres",
-"use_external/path": "res://assets/Leather027_1K-JPG/Leather027_1K-JPG.tres"
+"use_external/path": "uid://ctl0bvyj4w6nt"
 },
 "carpetDarker": {
 "use_external/enabled": true,
