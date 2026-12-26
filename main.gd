@@ -133,6 +133,7 @@ var room_members_label: Label
 var sit_button: Button
 var _sittable_chairs: Array = []
 var _sit_target: Node3D = null
+var _seated_chair: Node3D = null
 
 var username_edit: LineEdit
 var username_error: Label
@@ -359,6 +360,7 @@ func _refresh_sittable_chairs() -> void:
 	_collect_sittable(main_map_instance, _sittable_chairs)
 	_collect_sittable(room_instance, _sittable_chairs)
 	_sit_target = null
+	_seated_chair = null
 
 
 func _world_aabb(node: Node, xform: Transform3D, box: AABB) -> AABB:
@@ -397,17 +399,57 @@ func _estimate_seat(chair: Node3D) -> Dictionary:
 	var low_seat := "stool" in name_lower or "bench" in name_lower
 	var seat_frac := 0.82 if low_seat else 0.46
 	# The seat's own footprint spans front edge to backrest, so centering on
-	# it puts the pelvis halfway into the backrest. Nudge it toward the
-	# chair's facing direction (the same yaw the player is seated at) so the
-	# body clears the backrest instead of overlapping it.
+	# it puts the pelvis halfway into the backrest. Nudge it slightly back
+	# against the chair's facing direction (the same yaw the player is
+	# seated at) -- a bigger forward nudge here used to clear the backrest,
+	# but overshot it so far that the character was left perched right at
+	# the seat's front edge instead of sitting properly on it.
 	var depth := minf(box.size.x, box.size.z)
 	var fwd := Vector3(sin(chair.global_rotation.y), 0, cos(chair.global_rotation.y))
 	var seat_pos := Vector3(
 		box.position.x + box.size.x * 0.5,
 		box.position.y + box.size.y * seat_frac,
 		box.position.z + box.size.z * 0.5,
-	) + fwd * depth * 0.22
+	) + fwd * depth * -0.05 + Vector3.UP * 0.2
 	return {"position": seat_pos, "yaw": chair.global_rotation.y}
+
+
+# Where to put a player who just stood up: beside the chair rather than back
+# in front of it, since "front" (the chair's own facing direction) is usually
+# where the table it's pushed up against sits. Checks both left and right of
+# the chair and picks whichever side isn't occupied by a neighboring chair
+# (chairs are commonly placed in touching pairs at a table).
+func _estimate_stand_position(chair: Node3D) -> Vector3:
+	var box := _world_aabb(chair, chair.get_parent().global_transform, AABB())
+	var fwd := Vector3(sin(chair.global_rotation.y), 0, cos(chair.global_rotation.y))
+	var lateral := Vector3(fwd.z, 0, -fwd.x)
+	var half_width := maxf(box.size.x, box.size.z) * 0.5
+	var center := Vector3(
+		box.position.x + box.size.x * 0.5,
+		box.position.y + 0.1,
+		box.position.z + box.size.z * 0.5,
+	)
+	var clearance := half_width + 0.5
+	var right_pos := center + lateral * clearance
+	var left_pos := center - lateral * clearance
+	if _chair_occupies(chair, right_pos) and not _chair_occupies(chair, left_pos):
+		return left_pos
+	return right_pos
+
+
+# True if standing at `pos` would land inside another sittable chair's own
+# footprint (with a little margin), used to avoid the neighbor in a chair
+# pair when picking which side to stand up into.
+func _chair_occupies(skip: Node3D, pos: Vector3) -> bool:
+	const MARGIN := 0.3
+	for c in _sittable_chairs:
+		if c == skip or not is_instance_valid(c):
+			continue
+		var box := _world_aabb(c, c.get_parent().global_transform, AABB())
+		if pos.x > box.position.x - MARGIN and pos.x < box.position.x + box.size.x + MARGIN \
+		and pos.z > box.position.z - MARGIN and pos.z < box.position.z + box.size.z + MARGIN:
+			return true
+	return false
 
 
 func _build_char_customization() -> void:
@@ -706,9 +748,13 @@ func _build_sit_button(layer: CanvasLayer) -> void:
 func _on_sit_button_pressed() -> void:
 	if player.is_sitting:
 		player.stand()
+		if _seated_chair and is_instance_valid(_seated_chair):
+			player.global_position = _estimate_stand_position(_seated_chair)
+		_seated_chair = null
 	elif _sit_target and is_instance_valid(_sit_target):
 		var seat := _estimate_seat(_sit_target)
 		player.sit(seat["position"], seat["yaw"])
+		_seated_chair = _sit_target
 	_update_sit_prompt()
 
 

@@ -43,8 +43,6 @@ var part_insts := {}
 var skeleton: Skeleton3D
 var anim_player: AnimationPlayer
 
-# How far the thigh pitches forward, from its resting hang, to sit on a seat.
-const SIT_HIP_PITCH_DEG := 90.0
 const SIT_KNEE_INWARD_FRAC := 0.35
 
 var _leg_bones := {}
@@ -61,6 +59,14 @@ func build() -> void:
 	part_insts.clear()
 	skeleton = null
 	anim_player = null
+	# build() always creates a brand-new Skeleton3D (e.g. switching gender
+	# swaps in a whole different rig), so any bone indices cached against the
+	# PREVIOUS skeleton must be thrown away too -- otherwise _cache_leg_bones()
+	# sees _leg_bones already populated and keeps the stale indices, which
+	# then get applied to the new skeleton's (different) bone layout. Still
+	# being in-bounds there by coincidence, rather than erroring, is what made
+	# this silently clobber the wrong bone instead of failing loudly.
+	_leg_bones.clear()
 
 	var rig_dir: String = RIG_DIRS[gender]
 	var rig_root := (load(rig_dir + "Animations.fbx") as PackedScene).instantiate()
@@ -88,10 +94,83 @@ func build() -> void:
 			mi.owner = null
 			skeleton.add_child(mi)
 			mi.skeleton = NodePath("..")
+			_fix_cross_side_skin_weights(mi)
 		part_root.queue_free()
 
 	_apply_skin_tone()
 	_apply_hair_color()
+
+	# This rig's own rest pose holds an arm raised, so a freshly built
+	# character must never be left showing it -- start in the relaxed
+	# standing pose immediately rather than waiting for something else to
+	# call stand_pose() first.
+	stand_pose()
+
+
+# At least one of this project's outfit meshes (the male Casual_Hoodie body)
+# ships with a stray vertex weight: a handful of vertices blend in a bone from
+# the OPPOSITE side of the body (e.g. a left-thumb vertex also carrying a
+# chunk of weight on a right-arm bone) alongside their real, dominant bone.
+# In the model's rest pose both sides sit close together so it's invisible,
+# but once a pose rotates one arm far from the other (as sit_pose() does),
+# that stray weight drags the vertex toward the wrong arm entirely, showing
+# up as a thin stray limb. Strip any such mismatched-side weight back onto
+# the vertex's own dominant bone instead of trying to hand-fix the asset.
+func _fix_cross_side_skin_weights(mi: MeshInstance3D) -> void:
+	var mesh := mi.mesh
+	if mesh == null or not (mesh is ArrayMesh):
+		return
+	var fixed := ArrayMesh.new()
+	for s in range(mesh.get_surface_count()):
+		var arrays := mesh.surface_get_arrays(s)
+		var bones: PackedInt32Array = arrays[Mesh.ARRAY_BONES]
+		if bones.is_empty():
+			fixed.add_surface_from_arrays(mesh.surface_get_primitive_type(s), arrays)
+			if mesh.surface_get_material(s):
+				fixed.surface_set_material(s, mesh.surface_get_material(s))
+			continue
+		var weights: PackedFloat32Array = arrays[Mesh.ARRAY_WEIGHTS]
+		var vert_count: int = arrays[Mesh.ARRAY_VERTEX].size()
+		var bones_per_vertex: int = bones.size() / vert_count
+		for vi in range(vert_count):
+			var base := vi * bones_per_vertex
+			var max_w := 0.0
+			var max_k := 0
+			for k in range(bones_per_vertex):
+				if weights[base + k] > max_w:
+					max_w = weights[base + k]
+					max_k = k
+			var dominant_side := _bone_side(bones[base + max_k])
+			if dominant_side == "":
+				continue
+			var reclaimed := 0.0
+			for k in range(bones_per_vertex):
+				if k == max_k or weights[base + k] <= 0.0:
+					continue
+				var side := _bone_side(bones[base + k])
+				if side != "" and side != dominant_side:
+					reclaimed += weights[base + k]
+					weights[base + k] = 0.0
+			if reclaimed > 0.0:
+				weights[base + max_k] += reclaimed
+		arrays[Mesh.ARRAY_WEIGHTS] = weights
+		fixed.add_surface_from_arrays(mesh.surface_get_primitive_type(s), arrays)
+		if mesh.surface_get_material(s):
+			fixed.surface_set_material(s, mesh.surface_get_material(s))
+	mi.mesh = fixed
+
+
+# Returns "L", "R", or "" (no side, e.g. a spine/root bone) for a bone index,
+# going by this rig's ".L"/".R" naming convention.
+func _bone_side(bone_idx: int) -> String:
+	var name := skeleton.get_bone_name(bone_idx)
+	if name.ends_with("_end"):
+		name = name.substr(0, name.length() - 4)
+	if name.ends_with(".L"):
+		return "L"
+	if name.ends_with(".R"):
+		return "R"
+	return ""
 
 
 # No sit animation exists in this rig's clip set, so a seated pose is faked
@@ -106,14 +185,16 @@ func _cache_leg_bones() -> void:
 	for side in ["L", "R"]:
 		var upper_idx := skeleton.find_bone("UpperLeg." + side)
 		var lower_idx := skeleton.find_bone("LowerLeg." + side)
-		var lower_end_idx := skeleton.find_bone("LowerLeg." + side + "_end")
 		var foot_idx := skeleton.find_bone("Foot." + side)
-		if upper_idx == -1 or lower_idx == -1 or lower_end_idx == -1 or foot_idx == -1:
+		if upper_idx == -1 or lower_idx == -1 or foot_idx == -1:
 			continue
 		var upper_rest := skeleton.get_bone_global_rest(upper_idx)
 		var lower_rest := skeleton.get_bone_global_rest(lower_idx)
-		var ankle_rest_pos: Vector3 = skeleton.get_bone_global_rest(lower_end_idx).origin
 		var foot_rest := skeleton.get_bone_global_rest(foot_idx)
+		# This rig has no separate ankle/end marker bone -- Foot's own rest
+		# position already sits at the ankle joint, so it doubles as the
+		# ankle reference the lower-leg length and bend are measured against.
+		var ankle_rest_pos: Vector3 = foot_rest.origin
 		_leg_bones[side] = {
 			"body_idx": skeleton.get_bone_parent(upper_idx),
 			"upper_idx": upper_idx,
@@ -139,23 +220,72 @@ func sit_hip_drop() -> float:
 
 
 func sit_pose() -> void:
+	if gender == "male":
+		_sit_pose_male()
+	else:
+		_sit_pose_female()
+
+
+# The male and female rigs under this project disagree on enough of their
+# rest-pose details (which way a fixed-angle rotation needs to turn, how far
+# an arm starts from hanging straight down) that one shared implementation
+# kept needing gender-specific branches bolted on, and a tweak aimed at one
+# gender kept quietly breaking the other. Each gender now gets its own full
+# copy of the seated pose instead, so either can be retuned on its own
+# without any risk to the other.
+func _sit_pose_male() -> void:
 	_cache_leg_bones()
 	if skeleton == null or _leg_bones.is_empty():
 		return
 	if anim_player:
 		anim_player.stop()
 	skeleton.reset_bone_poses()
+	_bend_legs_for_sit()
+	_relax_arms_male()
 
-	# Work in world-aligned directions -- this character's own right hand,
-	# and straight down -- converted into the skeleton's internal rest-pose
-	# space, instead of trusting the rig's own rest-pose offsets to already
-	# be "sideways" or "straight down".
+
+func _sit_pose_female() -> void:
+	_cache_leg_bones()
+	if skeleton == null or _leg_bones.is_empty():
+		return
+	if anim_player:
+		anim_player.stop()
+	skeleton.reset_bone_poses()
+	_bend_legs_for_sit()
+	_relax_arms_female()
+
+
+# Work in world-aligned directions -- this character's own right hand,
+# straight down, and this character's own forward -- converted into the
+# skeleton's internal rest-pose space, instead of trusting the rig's own
+# rest-pose offsets to already be "sideways" or "straight down". This part of
+# the seated pose has not needed any gender-specific tuning (the direction-
+# based approach below already sidesteps the male/female handedness mismatch
+# that broke a fixed-angle version of this), so both _sit_pose_male() and
+# _sit_pose_female() call this same helper; split it out into its own
+# per-gender copy if that ever stops being true.
+func _bend_legs_for_sit() -> void:
 	var to_skel: Basis = skeleton.global_transform.basis.inverse()
 	var lateral: Vector3 = (to_skel * global_transform.basis.x).normalized()
 	var down: Vector3 = (to_skel * Vector3.DOWN).normalized()
-	var pitch := deg_to_rad(SIT_HIP_PITCH_DEG)
-	var bend := Basis(lateral, pitch)
-	var new_thigh_dir: Vector3 = (bend * down).normalized()
+	# This project's chairs and seated characters treat +Z (not Godot's usual
+	# -Z "forward") as the facing direction after a yaw rotation -- see
+	# _estimate_seat()'s own "fwd" in main.gd, which this has to match.
+	var new_thigh_dir: Vector3 = (to_skel * global_transform.basis.z).normalized()
+	# The rotation that tips the thigh from hanging straight down to pointing
+	# forward is derived as the shortest-arc rotation between those two actual
+	# directions, rather than a fixed +90 degree turn around "lateral": some
+	# rigs' skeleton nodes carry a mirrored/reflected internal transform (seen
+	# on this project's female rig), which flips what "lateral" means in
+	# skeleton space without flipping "down" the same way, so a fixed-angle
+	# turn around it bends the thigh backward instead of forward on those
+	# rigs. Going from the two real directions sidesteps that entirely.
+	var thigh_dot := clampf(down.dot(new_thigh_dir), -1.0, 1.0)
+	var thigh_axis: Vector3 = down.cross(new_thigh_dir)
+	if thigh_axis.length() < 0.001:
+		thigh_axis = down.cross(lateral)
+	thigh_axis = thigh_axis.normalized()
+	var bend := Basis(thigh_axis, acos(thigh_dot))
 	var root_rest := skeleton.get_bone_global_rest(0)
 
 	for side in _leg_bones.keys():
@@ -188,6 +318,91 @@ func sit_pose() -> void:
 
 		var foot_local_pos: Vector3 = root_rest.basis.inverse() * (new_foot_pos - root_rest.origin)
 		skeleton.set_bone_pose_position(b["foot_idx"], foot_local_pos)
+
+
+# This rig's rest pose holds one arm raised, which reset_bone_poses() above
+# brings back since the leg bend only ever overrides the leg bones. Bend each
+# upper arm from its rest direction down to hanging at the character's side,
+# and let the lower arm/wrist continue straight from there.
+#
+# Male-specific: confirmed via a headless dump of this rig's actual rest
+# bones that both of the male rig's arms rest only about 30 degrees off
+# straight down -- nowhere near degenerate, and small enough that rigidly
+# carrying the rest pose's own elbow bend through the rotation (sharing the
+# same "bend" basis as the upper arm) looks correct. The female rig needs
+# more than this (see _relax_arms_female()), which is exactly why this is
+# its own copy instead of one shared function with a branch in it.
+func _relax_arms_male() -> void:
+	var to_skel: Basis = skeleton.global_transform.basis.inverse()
+	var target_dir: Vector3 = (to_skel * Vector3.DOWN).normalized()
+	for side in ["L", "R"]:
+		var shoulder_idx := skeleton.find_bone("Shoulder." + side)
+		var upper_idx := skeleton.find_bone("UpperArm." + side)
+		var lower_idx := skeleton.find_bone("LowerArm." + side)
+		if shoulder_idx == -1 or upper_idx == -1 or lower_idx == -1:
+			continue
+		var shoulder_rest := skeleton.get_bone_global_rest(shoulder_idx)
+		var upper_rest := skeleton.get_bone_global_rest(upper_idx)
+		var lower_rest := skeleton.get_bone_global_rest(lower_idx)
+
+		var rest_dir: Vector3 = (lower_rest.origin - upper_rest.origin).normalized()
+		var dot := clampf(rest_dir.dot(target_dir), -1.0, 1.0)
+		if dot >= 0.9999:
+			continue
+		var axis: Vector3 = rest_dir.cross(target_dir).normalized()
+		var bend := Basis(axis, acos(dot))
+		var new_upper_basis: Basis = bend * upper_rest.basis
+		var upper_local_rot: Basis = shoulder_rest.basis.inverse() * new_upper_basis
+		skeleton.set_bone_pose_rotation(upper_idx, upper_local_rot.get_rotation_quaternion())
+		# The lower arm's parent (the upper arm) just got reoriented, so its
+		# own local rotation has to be taken relative to that NEW upper-arm
+		# orientation, not its rest one -- otherwise, whatever elbow bend the
+		# rig's rest pose had gets replaced with an arbitrary "zero" rotation
+		# instead of carried over, swinging the forearm out to a wrong angle.
+		var new_lower_basis: Basis = bend * lower_rest.basis
+		var lower_local_rot: Basis = new_upper_basis.inverse() * new_lower_basis
+		skeleton.set_bone_pose_rotation(lower_idx, lower_local_rot.get_rotation_quaternion())
+
+
+# Female-specific: unlike the male rig, this rig's rest pose holds one arm
+# out almost perfectly to the side (confirmed via a headless dump: ~86
+# degrees off straight down, versus the male's ~30), while the other arm is
+# an ordinary small correction much like the male's. Rigidly carrying the
+# rest pose's own elbow bend through a small correction looks right (same as
+# the male), but doing that through an 86-degree sweep points the forearm
+# somewhere that no longer reads as a relaxed hanging arm, even though the
+# math is internally consistent -- so past a certain correction size, this
+# straightens the forearm out instead of preserving a rest-pose elbow bend
+# that was never meant for this much of a swing.
+func _relax_arms_female() -> void:
+	var to_skel: Basis = skeleton.global_transform.basis.inverse()
+	var target_dir: Vector3 = (to_skel * Vector3.DOWN).normalized()
+	var lateral: Vector3 = (to_skel * global_transform.basis.x).normalized()
+	for side in ["L", "R"]:
+		var shoulder_idx := skeleton.find_bone("Shoulder." + side)
+		var upper_idx := skeleton.find_bone("UpperArm." + side)
+		var lower_idx := skeleton.find_bone("LowerArm." + side)
+		if shoulder_idx == -1 or upper_idx == -1 or lower_idx == -1:
+			continue
+		var shoulder_rest := skeleton.get_bone_global_rest(shoulder_idx)
+		var upper_rest := skeleton.get_bone_global_rest(upper_idx)
+		var lower_rest := skeleton.get_bone_global_rest(lower_idx)
+
+		var rest_dir: Vector3 = (lower_rest.origin - upper_rest.origin).normalized()
+		var dot := clampf(rest_dir.dot(target_dir), -1.0, 1.0)
+		if dot >= 0.9999:
+			continue
+		var axis: Vector3 = rest_dir.cross(target_dir)
+		if axis.length() < 0.001:
+			axis = lateral
+		axis = axis.normalized()
+		var bend := Basis(axis, acos(dot))
+		var new_upper_basis: Basis = bend * upper_rest.basis
+		var upper_local_rot: Basis = shoulder_rest.basis.inverse() * new_upper_basis
+		skeleton.set_bone_pose_rotation(upper_idx, upper_local_rot.get_rotation_quaternion())
+		var new_lower_basis: Basis = new_upper_basis if dot < 0.5 else bend * lower_rest.basis
+		var lower_local_rot: Basis = new_upper_basis.inverse() * new_lower_basis
+		skeleton.set_bone_pose_rotation(lower_idx, lower_local_rot.get_rotation_quaternion())
 
 
 func stand_pose() -> void:
