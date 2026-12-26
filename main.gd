@@ -5,6 +5,7 @@ const PlayerScript := preload("res://player.gd")
 const JoystickScript := preload("res://joystick.gd")
 const NetClientScript := preload("res://net_client.gd")
 const RemotePlayerScript := preload("res://remote_player.gd")
+const NPCSpawnerScript := preload("res://npc_spawner.gd")
 
 const MainMapScene := preload("res://main_map.tscn")
 const CharCustomizationScene := preload("res://char_customization.tscn")
@@ -71,6 +72,10 @@ var _pending_spawn: Variant = null
 var remote_players := {}
 var _state_send_accum := 0.0
 var nametags := {}
+# Names already handed out to an NPC this session, so spawning several never
+# repeats one -- unlike player usernames, these are never checked against the
+# server, since NPCs aren't accounts.
+var _npc_names_used := {}
 var chat_bubbles := {}
 var chat_messages: Array = []
 var chat_open := false
@@ -182,6 +187,9 @@ func _ready() -> void:
 	_build_char_customization()
 	_build_game_camera()
 	_build_ui()
+	# After _build_ui(): spawning registers each NPC's nametag, which needs
+	# ui_layer (and _position_overhead later needs game_cam) to already exist.
+	_spawn_npcs(main_map_instance)
 	_set_state(State.MENU)
 
 	net = NetClientScript.new()
@@ -397,6 +405,73 @@ func _build_main_map() -> void:
 		add_child(menu_cam)
 
 	_refresh_sittable_chairs()
+
+
+# ---------- NPCs ----------
+
+# Every NPCSpawnerScript node under `root`, found by script rather than by
+# node type (it has none of its own) -- same auto-detect spirit as
+# _collect_sittable/_find_nodes_of_type, so placing one in the editor is all
+# a map needs to do to get an NPC.
+func _find_npc_spawners(root: Node) -> Array:
+	var out: Array = []
+	if root == null:
+		return out
+	for child in root.get_children():
+		if child.get_script() == NPCSpawnerScript:
+			out.append(child)
+		out.append_array(_find_npc_spawners(child))
+	return out
+
+
+func _generate_npc_name() -> String:
+	for i in range(20):
+		var candidate: String = NAME_POOL[rng.randi_range(0, NAME_POOL.size() - 1)] + str(rng.randi_range(1, 999))
+		if not _npc_names_used.has(candidate):
+			_npc_names_used[candidate] = true
+			return candidate
+	# Pool exhausted after 20 tries (extremely unlikely) -- fall back to a
+	# counter suffix, which is guaranteed unique rather than merely likely.
+	var fallback := "NPC%d" % _npc_names_used.size()
+	_npc_names_used[fallback] = true
+	return fallback
+
+
+# Spawns one NPC -- a plain visual stand-in, not a networked player or a
+# CharacterBody3D, since it never moves or syncs state -- per NPCSpawnerScript
+# found under `root`, with a random outfit/skin/hair/clothing color like a
+# human player gets, a unique name, and a gray nametag.
+func _spawn_npcs(root: Node) -> void:
+	var spawners := _find_npc_spawners(root)
+	for i in range(spawners.size()):
+		var spawner: Node3D = spawners[i]
+		var npc_gender: String = spawner.gender
+		if npc_gender != "male" and npc_gender != "female":
+			npc_gender = "male" if rng.randi_range(0, 1) == 0 else "female"
+
+		var outfit_names: Array = OUTFIT_NAMES[npc_gender]
+		var skin_keys: Array = CharacterInstanceScript.SKIN_TONES.keys()
+		var hair_keys: Array = CharacterInstanceScript.HAIR_COLORS.keys()
+		var clothing_keys: Array = CharacterInstanceScript.CLOTHING_COLORS.keys()
+
+		var npc_root := Node3D.new()
+		var char_inst := Node3D.new()
+		char_inst.set_script(CharacterInstanceScript)
+		char_inst.gender = npc_gender
+		char_inst.outfit_name = outfit_names[rng.randi_range(0, outfit_names.size() - 1)]
+		char_inst.skin_tone_name = skin_keys[rng.randi_range(0, skin_keys.size() - 1)]
+		char_inst.hair_color_name = hair_keys[rng.randi_range(0, hair_keys.size() - 1)]
+		char_inst.clothing_color_name = clothing_keys[rng.randi_range(0, clothing_keys.size() - 1)]
+		npc_root.add_child(char_inst)
+
+		add_child(npc_root)
+		npc_root.global_position = spawner.global_position
+		npc_root.global_rotation.y = spawner.global_rotation.y
+		char_inst.play("Idle_Neutral")
+
+		var npc_id := "npc_%d" % i
+		var npc_display_name: String = spawner.npc_name if spawner.npc_name != "" else _generate_npc_name()
+		_register_nametag(npc_id, npc_display_name, npc_root, "npc")
 
 
 # ---------- sitting on chairs ----------
