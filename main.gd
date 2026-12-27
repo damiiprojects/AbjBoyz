@@ -159,6 +159,18 @@ var pre_room_rotation := 0.0
 var _room_has_table := false
 var _room_table_pos := Vector3.ZERO
 
+# ---------- camera x-ray (see through obstructions) ----------
+# Anything (walls, furniture) that would otherwise hide the player behind it
+# gets faded to translucent, each frame, while it sits between the game
+# camera and the player -- restored the moment it stops blocking. Candidates
+# are every visible mesh/CSG shape under the map and room, cached with their
+# world-space bounds whenever either is (re)built so the per-frame check is
+# just a handful of AABB-vs-segment tests, not a full scene walk.
+const XRAY_FADE_ALPHA := 0.18
+var _xray_material: StandardMaterial3D
+var _xray_candidates: Array = []  # [{"node": VisualInstance3D, "aabb": AABB}, ...]
+var _xray_faded: Dictionary = {}  # VisualInstance3D -> its original material_override
+
 var invite_panel: PanelContainer
 var invite_timer_label: Label
 var room_panel: PanelContainer
@@ -258,6 +270,8 @@ func _process(delta: float) -> void:
 				var target := focus + _camera_offset()
 				game_cam.global_position = game_cam.global_position.lerp(target, clamp(delta * 6.0, 0.0, 1.0))
 				game_cam.look_at(focus + Vector3(0, 1.2, 0), Vector3.UP)
+				_update_camera_xray()
+				_check_void_safety(delta)
 				_state_send_accum += delta
 				if _state_send_accum >= STATE_SEND_INTERVAL:
 					_state_send_accum = 0.0
@@ -444,6 +458,7 @@ func _build_main_map() -> void:
 		add_child(menu_cam)
 
 	_refresh_sittable_chairs()
+	_refresh_xray_candidates()
 
 
 # ---------- NPCs ----------
@@ -1949,6 +1964,125 @@ func _camera_focus_position() -> Vector3:
 	return player.global_position
 
 
+# Every visible mesh/CSG shape under the map and the current room, with its
+# world-space bounds precomputed -- rebuilt whenever either changes (same
+# call sites as _refresh_sittable_chairs) so the per-frame x-ray check below
+# is cheap. Walls are commonly just invisible collision shapes with the
+# visible wall model living elsewhere in the tree entirely, so this looks
+# for geometry directly rather than going through physics colliders.
+func _refresh_xray_candidates() -> void:
+	_xray_candidates.clear()
+	_collect_xray_candidates(main_map_instance)
+	_collect_xray_candidates(room_instance)
+	for node in _xray_faded.keys():
+		if is_instance_valid(node):
+			node.material_override = _xray_faded[node]
+	_xray_faded.clear()
+
+
+func _collect_xray_candidates(root: Node) -> void:
+	if root == null:
+		return
+	for child in root.get_children():
+		if child is VisualInstance3D:
+			_xray_candidates.append({"node": child, "aabb": _world_aabb_of(child)})
+		_collect_xray_candidates(child)
+
+
+func _world_aabb_of(vis: VisualInstance3D) -> AABB:
+	var local: AABB = vis.get_aabb()
+	var xform := vis.global_transform
+	var corners := [
+		Vector3(0, 0, 0), Vector3(1, 0, 0), Vector3(0, 1, 0), Vector3(0, 0, 1),
+		Vector3(1, 1, 0), Vector3(1, 0, 1), Vector3(0, 1, 1), Vector3(1, 1, 1),
+	]
+	var box := AABB()
+	var has_box := false
+	for c in corners:
+		var p: Vector3 = xform * (local.position + local.size * c)
+		if has_box:
+			box = box.expand(p)
+		else:
+			box = AABB(p, Vector3.ZERO)
+			has_box = true
+	return box
+
+
+# Fades out (to a flat translucent material) anything standing between the
+# game camera and the player this frame, and restores whatever stopped
+# blocking -- so a near chair or wall never hides the player (or, while
+# seated, the rest of the table) from view.
+func _update_camera_xray() -> void:
+	if not _xray_material:
+		_xray_material = StandardMaterial3D.new()
+		_xray_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_xray_material.albedo_color = Color(1, 1, 1, XRAY_FADE_ALPHA)
+		_xray_material.cull_mode = BaseMaterial3D.CULL_DISABLED
+		_xray_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_xray_material.render_priority = 1
+
+	var from := game_cam.global_position
+	var to := player.global_position + Vector3(0, 1.0, 0)
+	var blocking: Dictionary = {}
+	for entry in _xray_candidates:
+		var box: AABB = entry["aabb"]
+		if box.intersects_segment(from, to):
+			blocking[entry["node"]] = true
+
+	for node in blocking.keys():
+		if not _xray_faded.has(node):
+			_xray_faded[node] = node.material_override
+			node.material_override = _xray_material
+	for node in _xray_faded.keys().duplicate():
+		if not blocking.has(node):
+			if is_instance_valid(node):
+				node.material_override = _xray_faded[node]
+			_xray_faded.erase(node)
+
+
+# ---------- void safety net ----------
+# A downward "radar" ray that keeps checking for solid ground under the
+# player's feet, no matter how they got there -- a stale saved position from
+# a room that has since closed, a reconnect race, anything else. Missing
+# ground for a moment (crossing a seam between two floor pieces, a loading
+# hitch) is normal and shouldn't react; only once it's been missing
+# continuously for VOID_GRACE_SEC do we snap them back to a main_map spawn.
+const VOID_CHECK_RAY_UP := 0.05
+const VOID_CHECK_RAY_DOWN := 0.1
+const VOID_GRACE_SEC := 0.75
+var _void_time := 0.0
+
+func _check_void_safety(delta: float) -> void:
+	if player == null or player.is_sitting:
+		_void_time = 0.0
+		return
+	var from := player.global_position + Vector3.UP * VOID_CHECK_RAY_UP
+	var to := player.global_position + Vector3.DOWN * VOID_CHECK_RAY_DOWN
+	var query := PhysicsRayQueryParameters3D.create(from, to)
+	query.exclude = [player.get_rid()]
+	var hit := get_world_3d().direct_space_state.intersect_ray(query)
+	if hit.is_empty():
+		_void_time += delta
+		if _void_time >= VOID_GRACE_SEC:
+			_void_time = 0.0
+			_teleport_to_main_map_spawn()
+	else:
+		_void_time = 0.0
+
+
+func _teleport_to_main_map_spawn() -> void:
+	if current_room != null:
+		_leave_room()
+	var spawn_points := _get_spawn_points(main_map_instance)
+	var spawn_pos := Vector3(0, 0.1, 0)
+	if not spawn_points.is_empty():
+		spawn_pos = spawn_points[rng.randi_range(0, spawn_points.size() - 1)].position
+	player.global_position = spawn_pos
+	player.velocity = Vector3.ZERO
+	net.send_state(player.global_position.x, player.global_position.y, player.global_position.z, player.rotation.y, player.anim_name)
+	_snap_game_cam()
+
+
 # GAME_CAM_OFFSET rotated by however far the player has dragged the camera
 # around the focus point (see _cam_yaw) and scaled by the current zoom.
 func _camera_offset() -> Vector3:
@@ -1986,6 +2120,7 @@ func _on_net_room_joined(room_id: String, members: Array, duration_sec: float, o
 	add_child(room_instance)
 	room_instance.position = origin_pos
 	_refresh_sittable_chairs()
+	_refresh_xray_candidates()
 
 	# Set before seating/snapping the camera below: _camera_focus_position()
 	# needs current_room and _room_has_table already in place to center on
@@ -1993,7 +2128,17 @@ func _on_net_room_joined(room_id: String, members: Array, duration_sec: float, o
 	current_room = {"room_id": room_id, "time_left": duration_sec, "members": members, "origin": origin_pos}
 	var table := _find_table(room_instance)
 	_room_has_table = table != null
-	_room_table_pos = table.global_position if table else origin_pos
+	if table:
+		# The table model's own pivot isn't necessarily at its visual center
+		# (tableRound.glb's sits off to one side), so centering the camera on
+		# table.global_position lands it near whichever chair happens to be
+		# closest instead of the tabletop itself -- use the table's actual
+		# world-space footprint instead, the same AABB technique already
+		# used to estimate chair seats below.
+		var box := _world_aabb(table, table.get_parent().global_transform, AABB())
+		_room_table_pos = Vector3(box.position.x + box.size.x * 0.5, box.position.y, box.position.z + box.size.z * 0.5)
+	else:
+		_room_table_pos = origin_pos
 
 	var my_index := _room_member_index(members)
 	var room_chairs := _collect_sittable_under(room_instance)
@@ -2274,6 +2419,7 @@ func _leave_room() -> void:
 		room_instance.queue_free()
 		room_instance = null
 	_refresh_sittable_chairs()
+	_refresh_xray_candidates()
 	joystick.visible = true
 	if player:
 		player.stand()

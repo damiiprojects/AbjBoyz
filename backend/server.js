@@ -760,6 +760,14 @@ function scheduleNextInviteRound() {
 }
 
 async function persistPosition(info) {
+  // Room coordinates (each room gets its own far-off, throwaway origin --
+  // see nextRoomOrigin) are meaningless once the room closes, so never save
+  // one as the player's last position: it would otherwise strand them in
+  // empty space next time they join, with no room left there to be in.
+  // Leaving last_x/y/z untouched keeps the last known main_map spot (or
+  // null, for someone who's never left a room yet), and join() falls back
+  // to a main_map spawn point whenever there's no saved position to use.
+  if (info.roomId) return;
   const { x, y, z, ry } = info.state;
   try {
     await supabase
