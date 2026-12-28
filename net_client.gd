@@ -17,6 +17,9 @@ signal join_error(message: String)
 signal chat_received(client_id: String, username: String, text: String, scope: String, to: String)
 signal chat_error(message: String)
 signal game_invite(invite_id: String, expires_in: float)
+signal next_game_countdown(at_msec: float)
+signal group_update(group_id: Variant, code: Variant, members: Array)
+signal group_error(message: String)
 signal room_joined(room_id: String, members: Array, duration_sec: float, origin: Dictionary)
 signal room_vote_update(room_id: String, votes: int, needed: int, total: int)
 signal room_started(room_id: String)
@@ -95,6 +98,12 @@ func _handle_packet(text: String) -> void:
 			chat_error.emit(msg.get("message", ""))
 		"game_invite":
 			game_invite.emit(msg.get("invite_id", ""), float(msg.get("expires_in", 15.0)))
+		"next_game_countdown":
+			next_game_countdown.emit(float(msg.get("at", 0.0)))
+		"group_update":
+			group_update.emit(msg.get("group_id"), msg.get("code"), msg.get("members", []))
+		"group_error":
+			group_error.emit(msg.get("message", ""))
 		"room_joined":
 			room_joined.emit(msg.get("room_id", ""), msg.get("members", []), float(msg.get("duration_sec", 180.0)), msg.get("origin", {}))
 		"room_vote_update":
@@ -170,6 +179,22 @@ func send_chat(text: String, to: String = "") -> void:
 
 func respond_invite(invite_id: String, accept: bool) -> void:
 	_send({"type": "invite_response", "invite_id": invite_id, "accept": accept})
+
+
+func create_group() -> void:
+	_send({"type": "create_group"})
+
+
+func join_group(code: String) -> void:
+	_send({"type": "join_group", "code": code})
+
+
+func leave_group() -> void:
+	_send({"type": "leave_group"})
+
+
+func start_group_game() -> void:
+	_send({"type": "start_group_game"})
 
 
 func vote_skip(room_id: String) -> void:

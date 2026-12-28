@@ -141,6 +141,28 @@ var phone_badge: Label
 var messages_app_badge_bg: PanelContainer
 var messages_app_badge: Label
 
+# ---------- squad / group (phone app) ----------
+# A group sits outside the random "NEXT GAME IN" sweep entirely -- members
+# start their own game whenever they want via squad_start_button, rather
+# than waiting for the global countdown and an invite popup.
+var phone_squad_view: Control
+var squad_status_label: Label
+var squad_code_label: Label
+var squad_members_box: VBoxContainer
+var squad_create_button: Button
+var squad_join_edit: LineEdit
+var squad_join_button: Button
+var squad_start_button: Button
+var squad_leave_button: Button
+var _my_group_id: Variant = null
+var _my_group_code := ""
+var _my_group_members: Array = []
+
+# ---------- global "next game" countdown ----------
+var next_game_panel: PanelContainer
+var next_game_label: Label
+var _next_game_at_unix := 0.0
+
 var continue_button: Button
 var new_account_button: Button
 var signed_in_label: Label
@@ -166,10 +188,16 @@ var _room_table_pos := Vector3.ZERO
 # are every visible mesh/CSG shape under the map and room, cached with their
 # world-space bounds whenever either is (re)built so the per-frame check is
 # just a handful of AABB-vs-segment tests, not a full scene walk.
-const XRAY_FADE_ALPHA := 0.18
-var _xray_material: StandardMaterial3D
-var _xray_candidates: Array = []  # [{"node": VisualInstance3D, "aabb": AABB}, ...]
-var _xray_faded: Dictionary = {}  # VisualInstance3D -> its original material_override
+var _xray_material: ShaderMaterial
+var _xray_candidates: Array = []  # [{"node": GeometryInstance3D, "aabb": AABB}, ...]
+var _xray_faded: Dictionary = {}  # GeometryInstance3D -> its original material_override
+# A segment-vs-AABB test against every candidate doesn't need to run all 60
+# times a second to look smooth -- a fade toggling a few frames later than
+# the absolute first instant is invisible, while doing it every frame is real
+# recurring cost (it scales with how much geometry the map has). Throttled
+# the same way the void-safety check below is.
+const XRAY_UPDATE_INTERVAL := 0.08
+var _xray_update_accum := 0.0
 
 var invite_panel: PanelContainer
 var invite_timer_label: Label
@@ -251,6 +279,9 @@ func _ready() -> void:
 	net.game_continuation_vote_start.connect(_on_net_continuation_vote_start)
 	net.game_continuation_result.connect(_on_net_continuation_result)
 	net.game_over_received.connect(_on_net_game_over)
+	net.next_game_countdown.connect(_on_net_next_game_countdown)
+	net.group_update.connect(_on_net_group_update)
+	net.group_error.connect(_on_net_group_error)
 	net.ensure_connected()
 
 	await net.connection_ready
@@ -270,8 +301,14 @@ func _process(delta: float) -> void:
 				var target := focus + _camera_offset()
 				game_cam.global_position = game_cam.global_position.lerp(target, clamp(delta * 6.0, 0.0, 1.0))
 				game_cam.look_at(focus + Vector3(0, 1.2, 0), Vector3.UP)
-				_update_camera_xray()
-				_check_void_safety(delta)
+				_xray_update_accum += delta
+				if _xray_update_accum >= XRAY_UPDATE_INTERVAL:
+					_update_camera_xray()
+					_xray_update_accum = 0.0
+				_void_check_accum += delta
+				if _void_check_accum >= VOID_CHECK_INTERVAL:
+					_check_void_safety(_void_check_accum)
+					_void_check_accum = 0.0
 				_state_send_accum += delta
 				if _state_send_accum >= STATE_SEND_INTERVAL:
 					_state_send_accum = 0.0
@@ -293,6 +330,13 @@ func _process(delta: float) -> void:
 	if game_active and game_phase in ["discussion", "voting", "tiebreak_defense", "tiebreak_voting", "continuation_vote"]:
 		var remaining: int = int(max(0.0, _game_phase_end_unix - Time.get_unix_time_from_system()))
 		game_timer_label.text = "%d:%02d" % [remaining / 60, remaining % 60]
+	# Shown only while out in the open world and not already mid-game -- a
+	# grouped player can ignore it entirely and start their own game via the
+	# phone's Squad app instead of waiting for it.
+	next_game_panel.visible = state == State.GAME and current_room == null and not game_active
+	if next_game_panel.visible:
+		var next_secs: int = int(max(0.0, _next_game_at_unix - Time.get_unix_time_from_system()))
+		next_game_label.text = "NEXT GAME IN: %d:%02d" % [next_secs / 60, next_secs % 60]
 	_reposition_bottom_panels()
 	var vp_size := get_viewport().get_visible_rect().size
 	joystick.position = Vector2(0, vp_size.y * 0.5)
@@ -310,12 +354,14 @@ func _process(delta: float) -> void:
 	var pf_size := Vector2(pf_w, pf_h)
 	phone_frame.size = pf_size
 	phone_frame.position = Vector2(vp_size.x - pf_size.x - 24, vp_size.y - pf_size.y - 24)
+	next_game_panel.size = next_game_panel.get_combined_minimum_size()
+	next_game_panel.position = Vector2((vp_size.x - next_game_panel.size.x) * 0.5, 16)
 	invite_panel.size = invite_panel.get_combined_minimum_size()
-	invite_panel.position = Vector2((vp_size.x - invite_panel.size.x) * 0.5, 40)
+	invite_panel.position = Vector2((vp_size.x - invite_panel.size.x) * 0.5, 76)
 	room_panel.size = room_panel.get_combined_minimum_size()
-	room_panel.position = Vector2((vp_size.x - room_panel.size.x) * 0.5, 40)
+	room_panel.position = Vector2((vp_size.x - room_panel.size.x) * 0.5, 76)
 	game_panel.size = game_panel.get_combined_minimum_size()
-	game_panel.position = Vector2((vp_size.x - game_panel.size.x) * 0.5, 40)
+	game_panel.position = Vector2((vp_size.x - game_panel.size.x) * 0.5, 76)
 	sit_button.position = Vector2((vp_size.x - sit_button.custom_minimum_size.x) * 0.5, vp_size.y - 170)
 
 
@@ -713,6 +759,7 @@ func _build_ui() -> void:
 	_build_preview_panel(layer)
 	_build_joystick(layer)
 	_build_phone_ui(layer)
+	_build_next_game_panel(layer)
 	_build_invite_panel(layer)
 	_build_room_panel(layer)
 	_build_game_panel(layer)
@@ -725,41 +772,73 @@ func _build_ui() -> void:
 	preview_panel.theme = theme
 	phone_overlay.theme = theme
 	phone_button.theme = theme
+	next_game_panel.theme = theme
 	invite_panel.theme = theme
 	room_panel.theme = theme
 	sit_button.theme = theme
 
 
+const KENNEY_UI_DIR := "res://assets/ui/kenney/"
+
+# Kenney's button art (192x64, from the free CC0 "UI Pack") is a beveled,
+# gradient-shaded rounded rect with a darker rim along the bottom edge --
+# real dimension and gloss instead of a flat tinted rectangle. The "Grey"
+# color is actually a near-white gradient, so neutral buttons tint it dark
+# via modulate_color (which multiplies the texture, preserving its
+# highlight/shadow shading) rather than needing a separate dark source image.
+# Margins below protect that corner rounding + bottom rim from nine-patch
+# stretch distortion; found by sampling the source PNG's alpha/color channels.
+func _kenney_stylebox(path: String, modulate: Color, content_lr: int = 28, content_tb: int = 16) -> StyleBoxTexture:
+	var sb := StyleBoxTexture.new()
+	sb.texture = load(path)
+	sb.texture_margin_left = 10
+	sb.texture_margin_right = 10
+	sb.texture_margin_top = 8
+	sb.texture_margin_bottom = 10
+	sb.content_margin_left = content_lr
+	sb.content_margin_right = content_lr
+	sb.content_margin_top = content_tb
+	sb.content_margin_bottom = content_tb
+	sb.modulate_color = modulate
+	return sb
+
+
+# Re-skins one specific button with a Kenney color accent (Blue/Green/Red),
+# for the handful of buttons that are a clear "go"/"yes"/"stop" action --
+# everything else just inherits the shared neutral theme below.
+func _style_accent_button(btn: Button, color_dir: String) -> void:
+	var base := KENNEY_UI_DIR + "PNG/" + color_dir + "/Default/"
+	btn.add_theme_stylebox_override("normal", _kenney_stylebox(base + "button_rectangle_depth_gradient.png", Color(1, 1, 1)))
+	btn.add_theme_stylebox_override("hover", _kenney_stylebox(base + "button_rectangle_depth_gradient.png", Color(1.15, 1.15, 1.15)))
+	btn.add_theme_stylebox_override("pressed", _kenney_stylebox(base + "button_rectangle_gradient.png", Color(0.85, 0.85, 0.85)))
+	btn.add_theme_stylebox_override("disabled", _kenney_stylebox(base + "button_rectangle_gradient.png", Color(1, 1, 1, 0.4)))
+	btn.add_theme_color_override("font_color", Color(1, 1, 1))
+	btn.add_theme_color_override("font_hover_color", Color(1, 1, 1))
+	btn.add_theme_color_override("font_pressed_color", Color(0.9, 0.9, 0.9))
+
+
 func _build_theme() -> Theme:
 	var theme := Theme.new()
 	theme.default_font_size = 30
+	var kenney_font := load(KENNEY_UI_DIR + "Font/Kenney Future.ttf")
+	if kenney_font:
+		theme.default_font = kenney_font
 
-	var btn_normal := StyleBoxFlat.new()
-	btn_normal.bg_color = Color(0.2, 0.2, 0.22, 0.95)
-	btn_normal.set_corner_radius_all(12)
-	btn_normal.content_margin_left = 28
-	btn_normal.content_margin_right = 28
-	btn_normal.content_margin_top = 18
-	btn_normal.content_margin_bottom = 18
-	theme.set_stylebox("normal", "Button", btn_normal)
+	var grey_base := KENNEY_UI_DIR + "PNG/Grey/Default/"
+	theme.set_stylebox("normal", "Button", _kenney_stylebox(grey_base + "button_rectangle_depth_gradient.png", Color(0.26, 0.26, 0.3)))
+	theme.set_stylebox("hover", "Button", _kenney_stylebox(grey_base + "button_rectangle_depth_gradient.png", Color(0.38, 0.38, 0.43)))
+	theme.set_stylebox("pressed", "Button", _kenney_stylebox(grey_base + "button_rectangle_gradient.png", Color(0.16, 0.16, 0.18)))
+	theme.set_stylebox("disabled", "Button", _kenney_stylebox(grey_base + "button_rectangle_gradient.png", Color(0.26, 0.26, 0.3, 0.45)))
+	theme.set_color("font_color", "Button", Color(0.95, 0.95, 0.95))
+	theme.set_color("font_hover_color", "Button", Color(1, 1, 1))
+	theme.set_color("font_pressed_color", "Button", Color(0.85, 0.85, 0.85))
+	theme.set_color("font_disabled_color", "Button", Color(0.7, 0.7, 0.7, 0.6))
 
-	var btn_hover := btn_normal.duplicate()
-	btn_hover.bg_color = Color(0.3, 0.3, 0.33, 0.95)
-	theme.set_stylebox("hover", "Button", btn_hover)
-
-	var btn_pressed := btn_normal.duplicate()
-	btn_pressed.bg_color = Color(0.1, 0.1, 0.12, 0.95)
-	theme.set_stylebox("pressed", "Button", btn_pressed)
-
-	var line_edit_box := StyleBoxFlat.new()
-	line_edit_box.bg_color = Color(0.1, 0.1, 0.11, 0.9)
-	line_edit_box.set_corner_radius_all(10)
-	line_edit_box.content_margin_left = 20
-	line_edit_box.content_margin_right = 20
-	line_edit_box.content_margin_top = 14
-	line_edit_box.content_margin_bottom = 14
-	theme.set_stylebox("normal", "LineEdit", line_edit_box)
-	theme.set_stylebox("focus", "LineEdit", line_edit_box)
+	var extra_base := KENNEY_UI_DIR + "PNG/Extra/Default/"
+	theme.set_stylebox("normal", "LineEdit", _kenney_stylebox(extra_base + "input_rectangle.png", Color(0.14, 0.14, 0.16), 20, 14))
+	theme.set_stylebox("focus", "LineEdit", _kenney_stylebox(extra_base + "input_outline_rectangle.png", Color(0.3, 0.55, 0.9), 20, 14))
+	theme.set_color("font_color", "LineEdit", Color(0.95, 0.95, 0.95))
+	theme.set_color("font_placeholder_color", "LineEdit", Color(1, 1, 1, 0.4))
 
 	var panel_box := StyleBoxFlat.new()
 	panel_box.bg_color = Color(0.1, 0.1, 0.12, 0.75)
@@ -800,6 +879,7 @@ func _build_menu_panel(layer: CanvasLayer) -> void:
 	continue_button = Button.new()
 	continue_button.text = "Continue"
 	continue_button.pressed.connect(_on_continue_pressed)
+	_style_accent_button(continue_button, "Blue")
 	vbox.add_child(continue_button)
 
 	new_account_button = Button.new()
@@ -838,6 +918,7 @@ func _build_username_panel(layer: CanvasLayer) -> void:
 	var next_button := Button.new()
 	next_button.text = "Next"
 	next_button.pressed.connect(_on_username_next_pressed)
+	_style_accent_button(next_button, "Blue")
 	row.add_child(next_button)
 
 	username_error = Label.new()
@@ -878,6 +959,7 @@ func _build_gender_panel(layer: CanvasLayer) -> void:
 	var next_button := Button.new()
 	next_button.text = "Next"
 	next_button.pressed.connect(_on_gender_next_pressed)
+	_style_accent_button(next_button, "Blue")
 	vbox.add_child(next_button)
 
 
@@ -898,7 +980,20 @@ func _build_preview_panel(layer: CanvasLayer) -> void:
 	enter_button = Button.new()
 	enter_button.text = "Enter Game"
 	enter_button.pressed.connect(_on_enter_game_pressed)
+	_style_accent_button(enter_button, "Blue")
 	vbox.add_child(enter_button)
+
+
+func _build_next_game_panel(layer: CanvasLayer) -> void:
+	next_game_panel = PanelContainer.new()
+	next_game_panel.custom_minimum_size = Vector2(300, 0)
+	next_game_panel.visible = false
+	layer.add_child(next_game_panel)
+
+	next_game_label = Label.new()
+	next_game_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	next_game_label.add_theme_font_size_override("font_size", 22)
+	next_game_panel.add_child(next_game_label)
 
 
 func _build_invite_panel(layer: CanvasLayer) -> void:
@@ -924,11 +1019,13 @@ func _build_invite_panel(layer: CanvasLayer) -> void:
 	var yes_button := Button.new()
 	yes_button.text = "Yes"
 	yes_button.pressed.connect(_on_invite_yes_pressed)
+	_style_accent_button(yes_button, "Green")
 	row.add_child(yes_button)
 
 	var no_button := Button.new()
 	no_button.text = "No"
 	no_button.pressed.connect(_on_invite_no_pressed)
+	_style_accent_button(no_button, "Red")
 	row.add_child(no_button)
 
 
@@ -1020,6 +1117,7 @@ func _build_sit_button(layer: CanvasLayer) -> void:
 	sit_button.custom_minimum_size = Vector2(140, 56)
 	sit_button.visible = false
 	sit_button.pressed.connect(_on_sit_button_pressed)
+	_style_accent_button(sit_button, "Blue")
 	layer.add_child(sit_button)
 
 
@@ -1208,6 +1306,7 @@ func _build_phone_ui(layer: CanvasLayer) -> void:
 	apps_grid.add_child(messages_icon)
 	messages_app_badge_bg = messages_icon.get_meta("badge_bg")
 	messages_app_badge = messages_icon.get_meta("badge_label")
+	apps_grid.add_child(_make_app_icon("Squad", Color(0.45, 0.35, 0.85, 1.0), true, _on_squad_app_pressed))
 	apps_grid.add_child(_make_app_icon("Settings", Color(0.45, 0.47, 0.5, 1.0), false, Callable()))
 	apps_grid.add_child(_make_app_icon("Camera", Color(0.2, 0.2, 0.23, 1.0), false, Callable()))
 
@@ -1276,6 +1375,89 @@ func _build_phone_ui(layer: CanvasLayer) -> void:
 	send_button.text = "Send"
 	send_button.pressed.connect(_on_chat_send_pressed)
 	row.add_child(send_button)
+
+	# ---- squad app: create/join a group, then start a game with just that
+	# group whenever its members want -- no need to wait for next_game_panel's
+	# countdown or get swept into a random invite. ----
+	phone_squad_view = MarginContainer.new()
+	phone_squad_view.add_theme_constant_override("margin_left", 16)
+	phone_squad_view.add_theme_constant_override("margin_right", 16)
+	phone_squad_view.add_theme_constant_override("margin_top", 30)
+	phone_squad_view.add_theme_constant_override("margin_bottom", 16)
+	phone_squad_view.visible = false
+	phone_screen.add_child(phone_squad_view)
+
+	var squad_vbox := VBoxContainer.new()
+	squad_vbox.add_theme_constant_override("separation", 14)
+	phone_squad_view.add_child(squad_vbox)
+
+	var squad_header := HBoxContainer.new()
+	squad_vbox.add_child(squad_header)
+
+	var squad_back_button := Button.new()
+	squad_back_button.text = "‹"
+	squad_back_button.custom_minimum_size = Vector2(48, 48)
+	squad_back_button.add_theme_font_size_override("font_size", 30)
+	squad_back_button.pressed.connect(_on_squad_back_pressed)
+	squad_header.add_child(squad_back_button)
+
+	var squad_title := Label.new()
+	squad_title.text = "Squad"
+	squad_title.add_theme_font_size_override("font_size", 22)
+	squad_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	squad_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	squad_header.add_child(squad_title)
+
+	var squad_header_spacer := Control.new()
+	squad_header_spacer.custom_minimum_size = Vector2(48, 48)
+	squad_header.add_child(squad_header_spacer)
+
+	squad_status_label = Label.new()
+	squad_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD
+	squad_status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	squad_vbox.add_child(squad_status_label)
+
+	squad_code_label = Label.new()
+	squad_code_label.add_theme_font_size_override("font_size", 42)
+	squad_code_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	squad_vbox.add_child(squad_code_label)
+
+	squad_members_box = VBoxContainer.new()
+	squad_vbox.add_child(squad_members_box)
+
+	squad_create_button = Button.new()
+	squad_create_button.text = "Create Squad"
+	squad_create_button.pressed.connect(_on_squad_create_pressed)
+	_style_accent_button(squad_create_button, "Blue")
+	squad_vbox.add_child(squad_create_button)
+
+	var squad_join_row := HBoxContainer.new()
+	squad_vbox.add_child(squad_join_row)
+
+	squad_join_edit = LineEdit.new()
+	squad_join_edit.placeholder_text = "Enter code"
+	squad_join_edit.max_length = 5
+	squad_join_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	squad_join_edit.text_submitted.connect(func(_t): _on_squad_join_pressed())
+	squad_join_row.add_child(squad_join_edit)
+
+	squad_join_button = Button.new()
+	squad_join_button.text = "Join"
+	squad_join_button.pressed.connect(_on_squad_join_pressed)
+	_style_accent_button(squad_join_button, "Blue")
+	squad_join_row.add_child(squad_join_button)
+
+	squad_start_button = Button.new()
+	squad_start_button.text = "Start Game"
+	squad_start_button.pressed.connect(_on_squad_start_pressed)
+	_style_accent_button(squad_start_button, "Green")
+	squad_vbox.add_child(squad_start_button)
+
+	squad_leave_button = Button.new()
+	squad_leave_button.text = "Leave Squad"
+	squad_leave_button.pressed.connect(_on_squad_leave_pressed)
+	_style_accent_button(squad_leave_button, "Red")
+	squad_vbox.add_child(squad_leave_button)
 
 	# ---- small corner icon that opens the phone: a dark app-tile button with
 	# a plain phone-outline glyph and a "Phone" label underneath, matching the
@@ -1597,6 +1779,7 @@ func _open_phone() -> void:
 	chat_open = false
 	phone_home_view.visible = true
 	phone_messages_view.visible = false
+	phone_squad_view.visible = false
 	_update_phone_visibility()
 
 
@@ -1946,6 +2129,79 @@ func _dismiss_invite_popup(accept: bool) -> void:
 	invite_panel.visible = false
 
 
+func _on_net_next_game_countdown(at_msec: float) -> void:
+	_next_game_at_unix = at_msec / 1000.0
+
+
+# ---------- squad / group (phone app) ----------
+
+func _on_net_group_update(group_id: Variant, code: Variant, members: Array) -> void:
+	_my_group_id = group_id
+	_my_group_code = str(code) if code != null else ""
+	_my_group_members = members
+	_update_squad_view()
+
+
+func _on_net_group_error(message: String) -> void:
+	_append_system_log("⚠ " + message)
+
+
+func _on_squad_app_pressed() -> void:
+	phone_home_view.visible = false
+	phone_messages_view.visible = false
+	phone_squad_view.visible = true
+	_update_squad_view()
+
+
+func _on_squad_back_pressed() -> void:
+	phone_squad_view.visible = false
+	phone_home_view.visible = true
+
+
+func _on_squad_create_pressed() -> void:
+	net.create_group()
+
+
+func _on_squad_join_pressed() -> void:
+	var code := squad_join_edit.text.strip_edges()
+	if code == "":
+		return
+	net.join_group(code)
+	squad_join_edit.text = ""
+
+
+func _on_squad_leave_pressed() -> void:
+	net.leave_group()
+
+
+func _on_squad_start_pressed() -> void:
+	net.start_group_game()
+
+
+func _update_squad_view() -> void:
+	var in_group := _my_group_id != null
+	squad_code_label.visible = in_group
+	squad_members_box.visible = in_group
+	squad_start_button.visible = in_group
+	squad_leave_button.visible = in_group
+	squad_create_button.visible = not in_group
+	squad_join_edit.visible = not in_group
+	squad_join_button.visible = not in_group
+	if in_group:
+		squad_status_label.text = "Share this code to bring friends in:"
+		squad_code_label.text = _my_group_code
+		for c in squad_members_box.get_children():
+			c.queue_free()
+		for m in _my_group_members:
+			var line := Label.new()
+			line.text = "• " + str(m.get("username", "?"))
+			squad_members_box.add_child(line)
+		squad_start_button.disabled = _my_group_members.size() < 2
+	else:
+		squad_status_label.text = "Team up with friends and start your own game anytime -- no waiting for the countdown."
+		squad_code_label.text = ""
+
+
 func _snap_game_cam() -> void:
 	if not player:
 		return
@@ -1984,9 +2240,32 @@ func _collect_xray_candidates(root: Node) -> void:
 	if root == null:
 		return
 	for child in root.get_children():
-		if child is VisualInstance3D:
+		# Chairs and the table are the one exception: never fade them (or
+		# anything nested inside them), so a seat or the table someone's
+		# sitting at never itself vanishes -- only what's actually blocking
+		# the view of the player does.
+		if _is_chair_or_table(child):
+			continue
+		# GeometryInstance3D (meshes, CSG shapes) is what actually has a
+		# material_override to fade -- VisualInstance3D alone also covers
+		# lights and other non-geometry nodes, which don't.
+		if child is GeometryInstance3D:
 			_xray_candidates.append({"node": child, "aabb": _world_aabb_of(child)})
 		_collect_xray_candidates(child)
+
+
+# Matched the same way _collect_sittable/_find_table auto-detect chairs and
+# the table (by the instanced sub-scene's file name), so the exemption stays
+# in sync with whatever main_map.tscn/room.tscn actually place.
+func _is_chair_or_table(node: Node) -> bool:
+	var path := node.scene_file_path
+	if path == "":
+		return false
+	var file_name := path.get_file().to_lower()
+	for kw in SIT_KEYWORDS + TABLE_KEYWORDS:
+		if kw in file_name:
+			return true
+	return false
 
 
 func _world_aabb_of(vis: VisualInstance3D) -> AABB:
@@ -2008,17 +2287,33 @@ func _world_aabb_of(vis: VisualInstance3D) -> AABB:
 	return box
 
 
-# Fades out (to a flat translucent material) anything standing between the
-# game camera and the player this frame, and restores whatever stopped
-# blocking -- so a near chair or wall never hides the player (or, while
-# seated, the rest of the table) from view.
+# A faint cyan hologram scan, not a flat gray fade: faces stay almost fully
+# see-through while silhouette edges (a fresnel rim) glow, and the whole thing
+# breathes with a slow pulse -- reads as an active "scan" rather than a dumb
+# transparency toggle.
+const XRAY_SHADER_CODE := """
+shader_type spatial;
+render_mode blend_mix, cull_disabled, unshaded, depth_draw_always;
+
+uniform vec4 base_color : source_color = vec4(0.35, 0.85, 1.0, 0.1);
+uniform vec4 rim_color : source_color = vec4(0.55, 0.95, 1.0, 1.0);
+uniform float rim_power = 2.5;
+uniform float pulse_speed = 1.6;
+
+void fragment() {
+	float fresnel = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), rim_power);
+	float pulse = 0.8 + 0.2 * sin(TIME * pulse_speed);
+	ALBEDO = mix(base_color.rgb, rim_color.rgb, fresnel);
+	ALPHA = clamp(base_color.a + fresnel * rim_color.a, 0.0, 1.0) * pulse;
+}
+"""
+
 func _update_camera_xray() -> void:
 	if not _xray_material:
-		_xray_material = StandardMaterial3D.new()
-		_xray_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		_xray_material.albedo_color = Color(1, 1, 1, XRAY_FADE_ALPHA)
-		_xray_material.cull_mode = BaseMaterial3D.CULL_DISABLED
-		_xray_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		var shader := Shader.new()
+		shader.code = XRAY_SHADER_CODE
+		_xray_material = ShaderMaterial.new()
+		_xray_material.shader = shader
 		_xray_material.render_priority = 1
 
 	var from := game_cam.global_position
@@ -2050,6 +2345,12 @@ func _update_camera_xray() -> void:
 const VOID_CHECK_RAY_UP := 0.05
 const VOID_CHECK_RAY_DOWN := 0.1
 const VOID_GRACE_SEC := 0.75
+# A physics raycast every single frame is wasted precision for something with
+# a 0.75s grace period anyway -- running it a few times a second instead costs
+# a fraction as much and still reaches that grace threshold within the same
+# fraction of a second.
+const VOID_CHECK_INTERVAL := 0.1
+var _void_check_accum := 0.0
 var _void_time := 0.0
 
 func _check_void_safety(delta: float) -> void:

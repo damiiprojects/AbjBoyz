@@ -91,6 +91,16 @@ const SIT_KNEE_INWARD_FRAC := 0.35
 var _leg_bones := {}
 var _sit_hip_drop := 0.9
 
+# _fix_cross_side_skin_weights rebuilds a mesh from scratch, scanning every
+# vertex -- real cost for a body/head mesh, and every character (the local
+# player, each remote player, each NPC) used to pay it again from an
+# identical source mesh, which is exactly the kind of repeated work that
+# turns "spawn a few NPCs"/"a few players join" into a visible stutter.
+# The fixed result only depends on the untouched source mesh, so once one
+# character of a given gender/outfit/part has paid for it, every other
+# instance of that same part can just reuse the result.
+static var _fixed_mesh_cache: Dictionary = {}  # source mesh resource_path -> Array of per-surface {"prim", "arrays", "material"}
+
 
 func _ready() -> void:
 	build()
@@ -164,44 +174,64 @@ func _fix_cross_side_skin_weights(mi: MeshInstance3D) -> void:
 	var mesh := mi.mesh
 	if mesh == null or not (mesh is ArrayMesh):
 		return
-	var fixed := ArrayMesh.new()
+	var cache_key: String = mesh.resource_path
+	if cache_key != "" and _fixed_mesh_cache.has(cache_key):
+		# Reuse the already-fixed per-surface data, but still build a brand
+		# new ArrayMesh for this node -- handing two different MeshInstance3D
+		# nodes the literal same Mesh *resource* (rather than just the same
+		# already-computed vertex data) trips a null-material assertion deep
+		# in the renderer the moment a second node shares it, so what's cached
+		# is the expensive-to-recompute data, never the mesh object itself.
+		var cached: Array = _fixed_mesh_cache[cache_key]
+		mi.mesh = _build_mesh_from_surfaces(cached)
+		return
+	var surfaces: Array = []
 	for s in range(mesh.get_surface_count()):
 		var arrays := mesh.surface_get_arrays(s)
 		var bones: PackedInt32Array = arrays[Mesh.ARRAY_BONES]
-		if bones.is_empty():
-			fixed.add_surface_from_arrays(mesh.surface_get_primitive_type(s), arrays)
-			if mesh.surface_get_material(s):
-				fixed.surface_set_material(s, mesh.surface_get_material(s))
-			continue
-		var weights: PackedFloat32Array = arrays[Mesh.ARRAY_WEIGHTS]
-		var vert_count: int = arrays[Mesh.ARRAY_VERTEX].size()
-		var bones_per_vertex: int = bones.size() / vert_count
-		for vi in range(vert_count):
-			var base := vi * bones_per_vertex
-			var max_w := 0.0
-			var max_k := 0
-			for k in range(bones_per_vertex):
-				if weights[base + k] > max_w:
-					max_w = weights[base + k]
-					max_k = k
-			var dominant_side := _bone_side(bones[base + max_k])
-			if dominant_side == "":
-				continue
-			var reclaimed := 0.0
-			for k in range(bones_per_vertex):
-				if k == max_k or weights[base + k] <= 0.0:
+		if not bones.is_empty():
+			var weights: PackedFloat32Array = arrays[Mesh.ARRAY_WEIGHTS]
+			var vert_count: int = arrays[Mesh.ARRAY_VERTEX].size()
+			var bones_per_vertex: int = bones.size() / vert_count
+			for vi in range(vert_count):
+				var base := vi * bones_per_vertex
+				var max_w := 0.0
+				var max_k := 0
+				for k in range(bones_per_vertex):
+					if weights[base + k] > max_w:
+						max_w = weights[base + k]
+						max_k = k
+				var dominant_side := _bone_side(bones[base + max_k])
+				if dominant_side == "":
 					continue
-				var side := _bone_side(bones[base + k])
-				if side != "" and side != dominant_side:
-					reclaimed += weights[base + k]
-					weights[base + k] = 0.0
-			if reclaimed > 0.0:
-				weights[base + max_k] += reclaimed
-		arrays[Mesh.ARRAY_WEIGHTS] = weights
-		fixed.add_surface_from_arrays(mesh.surface_get_primitive_type(s), arrays)
-		if mesh.surface_get_material(s):
-			fixed.surface_set_material(s, mesh.surface_get_material(s))
-	mi.mesh = fixed
+				var reclaimed := 0.0
+				for k in range(bones_per_vertex):
+					if k == max_k or weights[base + k] <= 0.0:
+						continue
+					var side := _bone_side(bones[base + k])
+					if side != "" and side != dominant_side:
+						reclaimed += weights[base + k]
+						weights[base + k] = 0.0
+				if reclaimed > 0.0:
+					weights[base + max_k] += reclaimed
+			arrays[Mesh.ARRAY_WEIGHTS] = weights
+		surfaces.append({
+			"prim": mesh.surface_get_primitive_type(s),
+			"arrays": arrays,
+			"material": mesh.surface_get_material(s),
+		})
+	mi.mesh = _build_mesh_from_surfaces(surfaces)
+	if cache_key != "":
+		_fixed_mesh_cache[cache_key] = surfaces
+
+
+func _build_mesh_from_surfaces(surfaces: Array) -> ArrayMesh:
+	var fixed := ArrayMesh.new()
+	for entry in surfaces:
+		fixed.add_surface_from_arrays(entry["prim"], entry["arrays"])
+		if entry["material"]:
+			fixed.surface_set_material(fixed.get_surface_count() - 1, entry["material"])
+	return fixed
 
 
 # Returns "L", "R", or "" (no side, e.g. a spine/root bone) for a bone index,

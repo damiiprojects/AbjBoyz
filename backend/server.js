@@ -42,6 +42,8 @@ const world = new Map();
 const inviteRounds = new Map();
 // room_id -> { id, members: Set<ws>, skipVotes: Set<client_id>, started, timer }
 const rooms = new Map();
+// group_id -> { id, code, members: Set<ws> }
+const groups = new Map();
 
 function randomId() {
   return Math.random().toString(36).slice(2) + Date.now().toString(36);
@@ -181,7 +183,7 @@ async function handleJoin(ws, msg) {
   const state = spawn
     ? { x: spawn.x, y: spawn.y, z: spawn.z, ry: spawn.ry, anim: "Idle" }
     : { x: 0, y: 0, z: 0, ry: 0, anim: "Idle" };
-  world.set(ws, { client_id, profile, state, pendingInvite: null, roomId: null });
+  world.set(ws, { client_id, profile, state, pendingInvite: null, roomId: null, groupId: null });
 
   const roster = [];
   for (const [otherWs, info] of world.entries()) {
@@ -189,6 +191,7 @@ async function handleJoin(ws, msg) {
     roster.push({ client_id: info.client_id, profile: info.profile, ...info.state });
   }
   send(ws, { type: "roster", players: roster, spawn });
+  send(ws, { type: "next_game_countdown", at: nextInviteRoundAt });
 
   broadcast({ type: "player_joined", client_id, profile, ...state }, ws);
 }
@@ -260,8 +263,13 @@ function handleChat(ws, msg) {
 
 const INVITE_RESPONSE_WINDOW = 15000;
 const ROOM_DURATION = 180;
-const INVITE_ROUND_MIN_DELAY = 3000;
-const INVITE_ROUND_MAX_DELAY = 8000;
+// How often ungrouped players get swept into a random game invite, shown to
+// everyone as a "NEXT GAME IN" countdown instead of the old
+// every-few-seconds invite spam. Players who've formed a group (see the
+// group_* handlers below) sit out this sweep entirely -- they start their
+// own game whenever they want via start_group_game.
+const NEXT_GAME_INTERVAL = 60000;
+let nextInviteRoundAt = Date.now() + NEXT_GAME_INTERVAL;
 
 // ---------- imposter game ----------
 //
@@ -639,7 +647,7 @@ function broadcastRoom(room, obj) {
 function tryStartInviteRound() {
   const eligible = [];
   for (const [ws, info] of world.entries()) {
-    if (!info.pendingInvite && !info.roomId) eligible.push(ws);
+    if (!info.pendingInvite && !info.roomId && !info.groupId) eligible.push(ws);
   }
   if (eligible.length < 2) return;
 
@@ -752,11 +760,116 @@ function closeRoom(roomId) {
 }
 
 function scheduleNextInviteRound() {
-  const delay = INVITE_ROUND_MIN_DELAY + Math.random() * (INVITE_ROUND_MAX_DELAY - INVITE_ROUND_MIN_DELAY);
   setTimeout(() => {
     tryStartInviteRound();
+    nextInviteRoundAt = Date.now() + NEXT_GAME_INTERVAL;
+    broadcast({ type: "next_game_countdown", at: nextInviteRoundAt });
     scheduleNextInviteRound();
-  }, delay);
+  }, Math.max(0, nextInviteRoundAt - Date.now()));
+}
+
+// ---------- groups: player-formed squads that can start their own game ----------
+//
+// A group sits outside the random invite sweep (see tryStartInviteRound)
+// entirely. Anyone can create one (gets a short shareable code), friends
+// join with that code, and any member can trigger start_group_game to pull
+// every currently-free group member straight into a room -- no invite/accept
+// round needed since joining the group already is the opt-in.
+
+function genGroupCode() {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  let code;
+  do {
+    code = "";
+    for (let i = 0; i < 5; i++) code += chars[Math.floor(Math.random() * chars.length)];
+  } while ([...groups.values()].some((g) => g.code === code));
+  return code;
+}
+
+function sendGroupUpdate(group) {
+  const memberList = [...group.members]
+    .map((memberWs) => {
+      const memberInfo = world.get(memberWs);
+      return memberInfo ? { client_id: memberInfo.client_id, username: memberInfo.profile.username } : null;
+    })
+    .filter(Boolean);
+  for (const memberWs of group.members) {
+    send(memberWs, { type: "group_update", group_id: group.id, code: group.code, members: memberList });
+  }
+}
+
+function removeFromGroup(ws, info) {
+  const group = groups.get(info.groupId);
+  info.groupId = null;
+  if (!group) return;
+  group.members.delete(ws);
+  if (group.members.size === 0) {
+    groups.delete(group.id);
+  } else {
+    sendGroupUpdate(group);
+  }
+}
+
+function handleCreateGroup(ws) {
+  const info = world.get(ws);
+  if (!info) return;
+  if (info.groupId && groups.has(info.groupId)) {
+    sendGroupUpdate(groups.get(info.groupId));
+    return;
+  }
+  const groupId = randomId();
+  const group = { id: groupId, code: genGroupCode(), members: new Set([ws]) };
+  groups.set(groupId, group);
+  info.groupId = groupId;
+  sendGroupUpdate(group);
+}
+
+function handleJoinGroup(ws, msg) {
+  const info = world.get(ws);
+  if (!info) return;
+  if (info.groupId) {
+    send(ws, { type: "group_error", message: "Leave your current group first." });
+    return;
+  }
+  const code = typeof msg.code === "string" ? msg.code.trim().toUpperCase() : "";
+  if (!code) return;
+  let target = null;
+  for (const group of groups.values()) {
+    if (group.code === code) {
+      target = group;
+      break;
+    }
+  }
+  if (!target) {
+    send(ws, { type: "group_error", message: "No group with that code." });
+    return;
+  }
+  target.members.add(ws);
+  info.groupId = target.id;
+  sendGroupUpdate(target);
+}
+
+function handleLeaveGroup(ws) {
+  const info = world.get(ws);
+  if (!info || !info.groupId) return;
+  removeFromGroup(ws, info);
+  send(ws, { type: "group_update", group_id: null, code: null, members: [] });
+}
+
+function handleStartGroupGame(ws) {
+  const info = world.get(ws);
+  if (!info || !info.groupId) return;
+  const group = groups.get(info.groupId);
+  if (!group) return;
+  const ready = [...group.members].filter((memberWs) => {
+    const memberInfo = world.get(memberWs);
+    return memberInfo && !memberInfo.roomId && !memberInfo.pendingInvite;
+  });
+  if (ready.length < 2) {
+    send(ws, { type: "group_error", message: "Need at least 2 group members free to play." });
+    return;
+  }
+  createRoom(ready);
 }
 
 async function persistPosition(info) {
@@ -796,6 +909,10 @@ async function handleLeave(ws) {
         resolveInviteRound(info.pendingInvite);
       }
     }
+  }
+
+  if (info.groupId) {
+    removeFromGroup(ws, info);
   }
 
   if (info.roomId) {
@@ -862,6 +979,10 @@ const handlers = {
   vote_skip: handleVoteSkip,
   cast_vote: handleCastVote,
   continuation_vote: handleContinuationVote,
+  create_group: handleCreateGroup,
+  join_group: handleJoinGroup,
+  leave_group: handleLeaveGroup,
+  start_group_game: handleStartGroupGame,
 };
 
 const httpServer = http.createServer((req, res) => {
