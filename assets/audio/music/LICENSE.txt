@@ -1,0 +1,17 @@
+Public Domain Lofi (album), by HoliznaCC0
+
+	Source: https://freemusicarchive.org/music/holiznacc0/public-domain-lofi
+
+	License: CC0 1.0 Universal (Public Domain)
+	https://creativecommons.org/publicdomain/zero/1.0/
+
+	Free to use for any purpose, no attribution required.
+
+cafe/bubbles.mp3             -- "Bubbles (Lofi, Bright, Relaxed)"
+cafe/tranquil_mindscape.mp3  -- "Tranquil Mindscape (Lofi, Happy, Reflection)"
+cafe/doodles.mp3             -- "Doodles (LoFi, Happy)"
+cafe/projector_screen.mp3    -- "Projector Screen (LoFi, Happy)"
+room/calm_currents.mp3       -- "Calm Currents (Lofi, Relax, Calm)"
+room/theta_frequency.mp3     -- "Theta Frequency (Lofi, Chill, Calm)"
+room/into_the_mist.mp3       -- "Into The Mist (Lofi, Calm, Relaxed)"
+room/peaceful_drift.mp3      -- "Peaceful Drift (Lofi, Nostalgic, Calm)"

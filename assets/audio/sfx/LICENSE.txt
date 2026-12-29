@@ -1,22 +1,13 @@
-	
+Game Audio Starter Pack, by Rob_Marion
 
-	Interface Sounds (1.0)
+	Source: https://freesound.org/people/Rob_Marion/packs/30567/
 
-	Created/distributed by Kenney (www.kenney.nl)
-	Creation date: 11-02-2020
+	License: CC0 1.0 Universal (Public Domain)
+	https://creativecommons.org/publicdomain/zero/1.0/
 
-			------------------------------
+	Free to use for any purpose, no attribution required.
 
-	License: (Creative Commons Zero, CC0)
-	http://creativecommons.org/publicdomain/zero/1.0/
-
-	This content is free to use in personal, educational and commercial projects.
-	Support us by crediting Kenney or www.kenney.nl (this is not mandatory)
-
-			------------------------------
-
-	Donate:   http://support.kenney.nl
-	Patreon:  http://patreon.com/kenney/
-
-	Follow on Twitter for updates:
-	http://twitter.com/KenneyNL
+confirm.mp3          -- "GASP_UI_Confirm.wav"
+reject_error.mp3     -- "GASP_UI_Reject.wav"
+notification_1.mp3   -- "GASP_UI_Notification_1.wav"
+item_interact_1.mp3  -- "GASP_Item Interact_1.wav"

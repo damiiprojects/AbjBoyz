@@ -421,22 +421,45 @@ func _on_stats_back_pressed() -> void:
 	phone_home_view.visible = true
 
 
-# ---------- sound effects (Kenney "Interface Sounds", CC0) ----------
+# ---------- sound effects (Rob_Marion "Game Audio Starter Pack", CC0) ----------
 
 const SFX_DIR := "res://assets/audio/sfx/"
 const SFX_FILES := {
-	"click": "click_001.wav",
-	"confirm": "confirmation_002.wav",
-	"error": "error_002.wav",
-	"open": "open_002.wav",
-	"close": "close_002.wav",
-	"select": "select_004.wav",
+	"confirm": "confirm.mp3",
+	"reject": "reject_error.mp3",
+	"notification": "notification_1.mp3",
+	"sit": "item_interact_1.mp3",
 }
 const SFX_POOL_SIZE := 4
+
+# Background music: one looping playlist per map -- a busy-cafe set for
+# main_map and a quieter set for room -- each playing its tracks in order
+# and looping back to the first once the last one finishes (see
+# _on_music_track_finished). Both sets are CC0 lofi from HoliznaCC0's
+# "Public Domain Lofi" album; see assets/audio/music/LICENSE.txt.
+const MUSIC_DIR := "res://assets/audio/music/"
+const MUSIC_PLAYLISTS := {
+	"cafe": [
+		"cafe/bubbles.mp3",
+		"cafe/tranquil_mindscape.mp3",
+		"cafe/doodles.mp3",
+		"cafe/projector_screen.mp3",
+	],
+	"room": [
+		"room/calm_currents.mp3",
+		"room/theta_frequency.mp3",
+		"room/into_the_mist.mp3",
+		"room/peaceful_drift.mp3",
+	],
+}
 
 var _sfx_streams: Dictionary = {}
 var _sfx_players: Array = []
 var _sfx_player_index := 0
+var _music_player: AudioStreamPlayer
+var _music_playlist_streams: Dictionary = {}
+var _music_playlist_key := "cafe"
+var _music_track_index: Dictionary = {"cafe": 0, "room": 0}
 
 
 func _build_audio_players() -> void:
@@ -450,6 +473,47 @@ func _build_audio_players() -> void:
 		add_child(player)
 		_sfx_players.append(player)
 
+	for key in MUSIC_PLAYLISTS:
+		var streams: Array = []
+		for file_name in MUSIC_PLAYLISTS[key]:
+			var stream := load(MUSIC_DIR + file_name)
+			if stream:
+				streams.append(stream)
+		_music_playlist_streams[key] = streams
+	_music_player = AudioStreamPlayer.new()
+	_music_player.bus = "Music"
+	add_child(_music_player)
+	_music_player.finished.connect(_on_music_track_finished)
+	_play_music_track()
+
+
+# Switches which map's playlist is playing (called whenever the player
+# enters/leaves a room); a no-op if that playlist is already current, so it
+# never interrupts a track partway through.
+func _set_music_playlist(key: String) -> void:
+	if _music_playlist_key == key:
+		return
+	_music_playlist_key = key
+	_play_music_track()
+
+
+func _play_music_track() -> void:
+	var streams: Array = _music_playlist_streams.get(_music_playlist_key, [])
+	if streams.is_empty():
+		return
+	var index: int = _music_track_index.get(_music_playlist_key, 0) % streams.size()
+	_music_player.stream = streams[index]
+	_music_player.play()
+
+
+func _on_music_track_finished() -> void:
+	var streams: Array = _music_playlist_streams.get(_music_playlist_key, [])
+	if streams.is_empty():
+		return
+	var next_index: int = (_music_track_index.get(_music_playlist_key, 0) + 1) % streams.size()
+	_music_track_index[_music_playlist_key] = next_index
+	_play_music_track()
+
 
 func _play_sfx(sfx_name: String) -> void:
 	if not _sfx_streams.has(sfx_name) or _sfx_players.is_empty():
@@ -460,8 +524,8 @@ func _play_sfx(sfx_name: String) -> void:
 	player.play()
 
 
-func _play_click_sfx() -> void:
-	_play_sfx("click")
+func _play_confirm_sfx() -> void:
+	_play_sfx("confirm")
 
 
 func _process(delta: float) -> void:
@@ -985,7 +1049,7 @@ func _chunky_button_style(bg: Color, rim: Color, pressed: bool = false) -> Style
 # Re-skins one specific button with a bold accent color (blue/green/red), for
 # the handful of buttons that are a clear "go"/"yes"/"stop" action -- every
 # other button just inherits the shared neutral theme below.
-func _style_accent_button(btn: Button, bg: Color, rim: Color) -> void:
+func _style_accent_button(btn: Button, bg: Color, rim: Color, play_confirm_sfx: bool = true) -> void:
 	btn.add_theme_stylebox_override("normal", _chunky_button_style(bg, rim))
 	btn.add_theme_stylebox_override("hover", _chunky_button_style(bg.lightened(0.12), rim))
 	btn.add_theme_stylebox_override("pressed", _chunky_button_style(bg.darkened(0.08), rim, true))
@@ -995,7 +1059,8 @@ func _style_accent_button(btn: Button, bg: Color, rim: Color) -> void:
 	btn.add_theme_color_override("font_pressed_color", Color(0.95, 0.95, 0.95))
 	btn.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.35))
 	btn.add_theme_constant_override("outline_size", 4)
-	btn.pressed.connect(_play_click_sfx)
+	if play_confirm_sfx:
+		btn.pressed.connect(_play_confirm_sfx)
 
 
 func _build_theme() -> Theme:
@@ -1325,7 +1390,7 @@ func _build_sit_button(layer: CanvasLayer) -> void:
 	sit_button.custom_minimum_size = Vector2(140, 56)
 	sit_button.visible = false
 	sit_button.pressed.connect(_on_sit_button_pressed)
-	_style_accent_button(sit_button, ACCENT_BLUE_BG, ACCENT_BLUE_RIM)
+	_style_accent_button(sit_button, ACCENT_BLUE_BG, ACCENT_BLUE_RIM, false)
 	layer.add_child(sit_button)
 
 
@@ -1340,10 +1405,12 @@ func _on_sit_button_pressed() -> void:
 		if _seated_chair and is_instance_valid(_seated_chair):
 			player.global_position = _estimate_stand_position(_seated_chair)
 		_seated_chair = null
+		_play_sfx("sit")
 	elif _sit_target and is_instance_valid(_sit_target):
 		var seat := _estimate_seat(_sit_target)
 		player.sit(seat["position"], seat["yaw"])
 		_seated_chair = _sit_target
+		_play_sfx("sit")
 	_update_sit_prompt()
 
 
@@ -2087,7 +2154,7 @@ func _make_app_icon(label_text: String, color: Color, enabled: bool, on_pressed:
 	icon_hover.bg_color = color.lightened(0.12)
 	icon_btn.add_theme_stylebox_override("hover", icon_hover)
 	if enabled and on_pressed.is_valid():
-		icon_btn.pressed.connect(_play_sfx.bind("select"))
+		icon_btn.pressed.connect(_play_sfx.bind("confirm"))
 		icon_btn.pressed.connect(on_pressed)
 	if glyph != "":
 		icon_btn.add_child(_build_app_glyph(glyph, enabled))
@@ -2438,6 +2505,7 @@ func _show_chat_bubble(id: String, text: String, target: Node3D, is_dm: bool = f
 
 
 func _on_net_chat_received(sender_id: String, username: String, text: String, scope: String, to: String) -> void:
+	_play_sfx("notification")
 	_append_chat_log(username, text, scope, to)
 	var is_dm := scope == "dm"
 	var bubble_id := "__local__" if sender_id == client_id else sender_id
@@ -2451,6 +2519,7 @@ func _on_net_chat_received(sender_id: String, username: String, text: String, sc
 
 
 func _on_net_chat_error(message: String) -> void:
+	_play_sfx("reject")
 	_append_system_log("⚠ " + message)
 
 
@@ -2462,7 +2531,7 @@ func _on_phone_button_pressed() -> void:
 
 
 func _open_phone() -> void:
-	_play_sfx("open")
+	_play_sfx("confirm")
 	phone_open = true
 	chat_open = false
 	phone_home_view.visible = true
@@ -2478,7 +2547,7 @@ func _open_phone() -> void:
 
 
 func _close_phone() -> void:
-	_play_sfx("close")
+	_play_sfx("confirm")
 	phone_open = false
 	chat_open = false
 	_update_phone_visibility()
@@ -2806,6 +2875,7 @@ func _on_net_game_invite(invite_id: String, expires_in: float) -> void:
 	current_invite_id = invite_id
 	invite_time_left = expires_in
 	invite_panel.visible = true
+	_play_sfx("notification")
 
 
 func _on_invite_yes_pressed() -> void:
@@ -2838,6 +2908,7 @@ func _on_net_group_update(group_id: Variant, code: Variant, members: Array) -> v
 
 
 func _on_net_group_error(message: String) -> void:
+	_play_sfx("reject")
 	_append_system_log("⚠ " + message)
 
 
@@ -2964,7 +3035,7 @@ func _on_net_game_list(games: Array) -> void:
 
 
 func _on_net_public_game_error(message: String) -> void:
-	_play_sfx("error")
+	_play_sfx("reject")
 	_append_system_log("⚠ " + message)
 
 
@@ -3326,6 +3397,7 @@ func _on_net_room_joined(room_id: String, members: Array, duration_sec: float, o
 	# needs current_room and _room_has_table already in place to center on
 	# the table rather than the player for this very first snap.
 	current_room = {"room_id": room_id, "time_left": duration_sec, "members": members, "origin": origin_pos}
+	_set_music_playlist("room")
 	var table := _find_table(room_instance)
 	_room_has_table = table != null
 	if table:
@@ -3529,6 +3601,7 @@ func _on_net_identity_update(minority_count: int, minority_cap: int) -> void:
 
 func _on_net_identity_full(choice: String) -> void:
 	if choice == "minority" and game_phase == "identity_select":
+		_play_sfx("reject")
 		_identity_chosen = false
 		_append_system_log("That identity just filled up -- pick the other one.")
 		_build_identity_buttons(_identity_cap)
@@ -3707,6 +3780,7 @@ func _on_net_room_closed(room_id: String, reason: String) -> void:
 
 func _leave_room() -> void:
 	current_room = null
+	_set_music_playlist("cafe")
 	_room_has_table = false
 	room_panel.visible = false
 	room_vote_button.text = "Start Now"
