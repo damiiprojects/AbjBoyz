@@ -2,13 +2,13 @@
 
 importer="font_data_dynamic"
 type="FontFile"
-uid="uid://cx2emyo8xjaqd"
-path="res://.godot/imported/Kenney Future Narrow.ttf-4d70a13b84134e71edbd9661a34d64dc.fontdata"
+uid="uid://cxyshxpayarcq"
+path="res://.godot/imported/Baloo2.ttf-42b1ac00414e57f7a6d768804b6d10be.fontdata"
 
 [deps]
 
-source_file="res://assets/ui/kenney/Font/Kenney Future Narrow.ttf"
-dest_files=["res://.godot/imported/Kenney Future Narrow.ttf-4d70a13b84134e71edbd9661a34d64dc.fontdata"]
+source_file="res://assets/ui/fonts/Baloo2.ttf"
+dest_files=["res://.godot/imported/Baloo2.ttf-42b1ac00414e57f7a6d768804b6d10be.fontdata"]
 
 [params]
 

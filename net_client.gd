@@ -21,11 +21,21 @@ signal next_game_countdown(at_msec: float)
 signal group_update(group_id: Variant, code: Variant, members: Array)
 signal group_error(message: String)
 signal room_joined(room_id: String, members: Array, duration_sec: float, origin: Dictionary)
+signal room_member_joined(room_id: String, members: Array)
 signal room_vote_update(room_id: String, votes: int, needed: int, total: int)
 signal room_started(room_id: String)
 signal room_closed(room_id: String, reason: String)
+signal game_list(games: Array)
+signal public_game_error(message: String)
+signal theme_list(themes: Array)
+signal watchable_list(games: Array)
+signal spectate_started(room_id: String, players: Array, round_num: int, theme: String)
 
 # ---------- imposter game ----------
+signal identity_select(theme: String, majority_name: String, minority_name: String, minority_cap: int, ends_at: float)
+signal identity_update(minority_count: int, minority_cap: int)
+signal identity_full(choice: String)
+signal game_intro(player_count: int, imposter_count: int, rounds_max: int, discussion_sec: int, intro_ends_at: float, theme: String)
 signal game_role_received(character: Dictionary, is_imposter: bool, fellow_imposters: Array)
 signal game_round_start(round_num: int, alive: Array, discussion_ends_at: float)
 signal game_voting_start(round_num: int, voting_ends_at: float)
@@ -106,12 +116,45 @@ func _handle_packet(text: String) -> void:
 			group_error.emit(msg.get("message", ""))
 		"room_joined":
 			room_joined.emit(msg.get("room_id", ""), msg.get("members", []), float(msg.get("duration_sec", 180.0)), msg.get("origin", {}))
+		"room_member_joined":
+			room_member_joined.emit(msg.get("room_id", ""), msg.get("members", []))
 		"room_vote_update":
 			room_vote_update.emit(msg.get("room_id", ""), int(msg.get("votes", 0)), int(msg.get("needed", 0)), int(msg.get("total", 0)))
 		"room_started":
 			room_started.emit(msg.get("room_id", ""))
 		"room_closed":
 			room_closed.emit(msg.get("room_id", ""), msg.get("reason", ""))
+		"game_list":
+			game_list.emit(msg.get("games", []))
+		"public_game_error":
+			public_game_error.emit(msg.get("message", ""))
+		"theme_list":
+			theme_list.emit(msg.get("themes", []))
+		"watchable_list":
+			watchable_list.emit(msg.get("games", []))
+		"spectate_started":
+			spectate_started.emit(msg.get("room_id", ""), msg.get("players", []), int(msg.get("round", 0)), str(msg.get("theme", "")))
+		"identity_select":
+			identity_select.emit(
+				str(msg.get("theme", "")),
+				str(msg.get("majority_name", "")),
+				str(msg.get("minority_name", "")),
+				int(msg.get("minority_cap", 1)),
+				float(msg.get("ends_at", 0.0))
+			)
+		"identity_update":
+			identity_update.emit(int(msg.get("minority_count", 0)), int(msg.get("minority_cap", 1)))
+		"identity_full":
+			identity_full.emit(str(msg.get("choice", "")))
+		"game_intro":
+			game_intro.emit(
+				int(msg.get("player_count", 0)),
+				int(msg.get("imposter_count", 0)),
+				int(msg.get("rounds_max", 5)),
+				int(msg.get("discussion_sec", 300)),
+				float(msg.get("intro_ends_at", 0.0)),
+				str(msg.get("theme", ""))
+			)
 		"game_role":
 			game_role_received.emit(msg.get("character", {}), msg.get("is_imposter", false), msg.get("fellow_imposters", []))
 		"round_start":
@@ -193,8 +236,44 @@ func leave_group() -> void:
 	_send({"type": "leave_group"})
 
 
-func start_group_game() -> void:
-	_send({"type": "start_group_game"})
+func start_group_game(theme: String = "") -> void:
+	_send({"type": "start_group_game", "theme": theme})
+
+
+func create_game(theme: String = "") -> void:
+	_send({"type": "create_game", "theme": theme})
+
+
+func create_custom_game(template: String, word: String) -> void:
+	_send({"type": "create_game", "theme": {"custom": true, "template": template, "word": word}})
+
+
+func choose_identity(room_id: String, choice: String) -> void:
+	_send({"type": "choose_identity", "room_id": room_id, "choice": choice})
+
+
+func list_themes() -> void:
+	_send({"type": "list_themes"})
+
+
+func list_games() -> void:
+	_send({"type": "list_games"})
+
+
+func join_game(room_id: String) -> void:
+	_send({"type": "join_game", "room_id": room_id})
+
+
+func list_watchable() -> void:
+	_send({"type": "list_watchable"})
+
+
+func spectate_game(room_id: String) -> void:
+	_send({"type": "spectate_game", "room_id": room_id})
+
+
+func stop_spectating() -> void:
+	_send({"type": "stop_spectating"})
 
 
 func vote_skip(room_id: String) -> void:

@@ -216,6 +216,17 @@ function handleChat(ws, msg) {
   const text = typeof msg.text === "string" ? msg.text.trim().slice(0, 200) : "";
   if (!text) return;
 
+  // An eliminated player becomes a silent spectator for the rest of their
+  // game (can watch, can't speak/message/influence) -- block it here, the
+  // one place all outgoing chat (local or DM) passes through.
+  if (info.roomId) {
+    const room = rooms.get(info.roomId);
+    if (room && room.game && room.game.phase !== "ended" && !room.game.alive.has(info.client_id)) {
+      send(ws, { type: "chat_error", message: "You're eliminated -- spectating silently." });
+      return;
+    }
+  }
+
   const to = typeof msg.to === "string" ? msg.to.trim() : "";
   if (to) {
     let targetWs = null;
@@ -278,10 +289,12 @@ let nextInviteRoundAt = Date.now() + NEXT_GAME_INTERVAL;
 // "imposters", who know each other) that the rest must deduce through
 // discussion and elimination votes. Rounds 1-3 always happen; after round 3
 // and again after round 4, survivors vote whether to keep going, and round 5
-// (if reached) is forced final with no vote after. Content (CHARACTER_POOL /
-// IMPOSTER_IDENTITY) is a separate, swappable dataset from the engine itself,
+// (if reached) is forced final with no vote after. Content (MAJORITY_IDENTITY /
+// MINORITY_IDENTITY) is a separate, swappable dataset from the engine itself,
 // so a different themed game can reuse all of this by swapping just that.
 
+const GM_INTRO_DURATION = 12;
+const IDENTITY_SELECT_DURATION = 25;
 const DISCUSSION_DURATION = 300;
 const VOTING_DURATION = 60;
 const TIEBREAK_DEFENSE_DURATION = 30;
@@ -291,22 +304,62 @@ const FINAL_ROUND = 5;
 const CONTINUATION_ROUNDS = new Set([3, 4]);
 const GAME_OVER_CLOSE_GRACE = 20000;
 
-const CHARACTER_POOL = [
-  { name: "The Chef", bio: "Runs the kitchen at a downtown restaurant; always smells faintly of garlic." },
-  { name: "The Photographer", bio: "Freelances for local magazines; never goes anywhere without a camera bag." },
-  { name: "The Nurse", bio: "Works night shifts at the general hospital; a light sleeper even off the clock." },
-  { name: "The Mechanic", bio: "Owns a small auto shop; can fix almost anything with a wrench and patience." },
-  { name: "The Teacher", bio: "Teaches secondary school history; strict about punctuality." },
-  { name: "The Musician", bio: "Plays guitar in a local band on weekends; day job is in accounting." },
-  { name: "The Tailor", bio: "Runs a small shop making and mending clothes; notices details others miss." },
-  { name: "The Courier", bio: "Delivers packages across town by bike; knows every shortcut in the city." },
-  { name: "The Farmer", bio: "Grows vegetables just outside the city; comes in to sell at the weekend market." },
-  { name: "The Architect", bio: "Designs buildings for a city firm; sketches on napkins out of habit." },
+// The card is the game's actual premise, not flavor -- every player's
+// private identity IS the trait being guessed, so the majority all get the
+// literal same card as each other, and so do the "imposters" (the minority
+// hiding the opposite trait). GAME_THEMES is the full roster of "Guess
+// the/who's ___" games; initGame picks one at random per room, so the
+// engine itself never needs to know which theme is in play.
+function makeIdentityPair(majorityName, minorityName) {
+  return {
+    majority: {
+      name: majorityName,
+      bio: "This is your real identity. Answer questions honestly -- you have nothing to hide.",
+    },
+    minority: {
+      name: minorityName,
+      bio: "This is your real identity, and it's the one the group is hunting for. Blend in with the majority, and don't get caught.",
+    },
+  };
+}
+
+const GAME_THEMES = [
+  { title: "Guess the Virgin", ...makeIdentityPair("Virgin", "Non-Virgin") },
+  { title: "Guess who's a Nepo Baby", ...makeIdentityPair("Not a Nepo Baby", "Nepo Baby") },
+  { title: "Guess who's a Lapo Baby", ...makeIdentityPair("Not a Lapo Baby", "Lapo Baby") },
+  { title: "Guess who's Single", ...makeIdentityPair("Taken", "Single") },
+  { title: "Guess who's Dating", ...makeIdentityPair("Not Dating", "Dating") },
+  { title: "Guess the Introvert", ...makeIdentityPair("Extrovert", "Introvert") },
+  { title: "Guess the Extrovert", ...makeIdentityPair("Introvert", "Extrovert") },
+  { title: "Guess who has Siblings", ...makeIdentityPair("Only Child", "Has Siblings") },
+  { title: "Guess who's an Older Sibling", ...makeIdentityPair("Younger Sibling", "Older Sibling") },
 ];
-const IMPOSTER_IDENTITY = {
-  name: "The Undercover Agent",
-  bio: "You are secretly investigating this group for an outside agency. Blend in, answer like you belong here, and don't get caught.",
-};
+
+// A player-written game (see the phone's "Make Your Own" flow): they pick one
+// of 3 phrasings and fill in the blank themselves. There's no hand-crafted
+// opposite for an arbitrary word, so the majority side is just "Not <word>" --
+// a little plainer than the curated roster's bios, but it's their own game.
+function themeFromCustomSpec(spec) {
+  const word = String(spec && spec.word ? spec.word : "").trim().slice(0, 30) || "Mystery";
+  const titleByTemplate = {
+    guess_the: `Guess the ${word}`,
+    guess_whos: `Guess who's ${word}`,
+    guess_whos_the: `Guess who's the ${word}`,
+  };
+  const title = titleByTemplate[spec && spec.template] || titleByTemplate.guess_the;
+  return { title, ...makeIdentityPair(`Not ${word}`, word) };
+}
+
+// Resolves a theme the room's creator already picked -- a built-in title
+// string, or a custom {custom:true, template, word} spec -- into the full
+// {title, majority, minority} object. null (no pick, "Surprise Me") stays
+// null here on purpose: the random pick itself happens at game start (see
+// beginIdentitySelect), not at room creation, so it's still a surprise.
+function resolveNamedTheme(themeSpec) {
+  if (!themeSpec) return null;
+  if (typeof themeSpec === "object" && themeSpec.custom) return themeFromCustomSpec(themeSpec);
+  return GAME_THEMES.find((t) => t.title === themeSpec) || null;
+}
 
 function shuffleInPlace(arr) {
   for (let i = arr.length - 1; i > 0; i--) {
@@ -363,25 +416,35 @@ function imposterCountFor(n) {
   return Math.min(Math.max(1, scaled), Math.max(1, n - 2));
 }
 
-function initGame(room) {
+// Players pick their own identity before this runs (see beginIdentitySelect /
+// handleChooseIdentity) instead of the server assigning it at random;
+// `identityChoices` is the client_id -> "majority"|"minority" map that
+// produced. Anyone who never chose (left mid-select, or sat out the timer)
+// defaults to the majority, the safe side.
+function initGame(room, theme, identityChoices) {
   const memberInfos = [...room.members].map((ws) => world.get(ws)).filter(Boolean);
   const ids = memberInfos.map((info) => info.client_id);
-  const shuffled = shuffleInPlace([...memberInfos]);
-  const imposterInfos = shuffled.slice(0, imposterCountFor(memberInfos.length));
-  const imposterIds = new Set(imposterInfos.map((i) => i.client_id));
-  const nonImposterInfos = shuffled.slice(imposterInfos.length);
 
-  const pool = shuffleInPlace([...CHARACTER_POOL]).slice(0, nonImposterInfos.length);
+  let imposterInfos = memberInfos.filter((info) => identityChoices.get(info.client_id) === "minority");
+  if (imposterInfos.length === 0) {
+    // Nobody opted into the hunted identity -- the game needs at least one,
+    // so pick a single player at random rather than running with none.
+    imposterInfos = [shuffleInPlace([...memberInfos])[0]];
+  }
+  const imposterIds = new Set(imposterInfos.map((i) => i.client_id));
+  const nonImposterInfos = memberInfos.filter((info) => !imposterIds.has(info.client_id));
+
   const roles = new Map();
-  nonImposterInfos.forEach((info, idx) => {
-    roles.set(info.client_id, { name: pool[idx].name, bio: pool[idx].bio, is_imposter: false });
-  });
+  for (const info of nonImposterInfos) {
+    roles.set(info.client_id, { name: theme.majority.name, bio: theme.majority.bio, is_imposter: false });
+  }
   for (const info of imposterInfos) {
-    roles.set(info.client_id, { name: IMPOSTER_IDENTITY.name, bio: IMPOSTER_IDENTITY.bio, is_imposter: true });
+    roles.set(info.client_id, { name: theme.minority.name, bio: theme.minority.bio, is_imposter: true });
   }
 
   room.game = {
-    phase: "discussion",
+    phase: "intro",
+    theme: theme.title,
     round: 0,
     alive: new Set(ids),
     eliminated: [],
@@ -410,6 +473,93 @@ function initGame(room) {
     }
     send(ws, payload);
   }
+}
+
+// Runs right after startRoom, before any card is dealt: the room's theme is
+// resolved here (a pre-picked one immediately, "Surprise Me" randomized now
+// so it's still a surprise until the game actually starts) and every member
+// is asked to pick which of its two identities they want, instead of the
+// server assigning it at random. The minority side is capped at
+// imposterCountFor(n) so it stays a minority; see handleChooseIdentity.
+function beginIdentitySelect(room) {
+  const theme = room.themeObj || GAME_THEMES[Math.floor(Math.random() * GAME_THEMES.length)];
+  room.theme = theme.title;
+  room.pendingTheme = theme;
+  room.identityChoices = new Map();
+  room.identityCap = imposterCountFor(room.members.size);
+  const endsAt = Date.now() + IDENTITY_SELECT_DURATION * 1000;
+  broadcastRoom(room, {
+    type: "identity_select",
+    room_id: room.id,
+    theme: theme.title,
+    majority_name: theme.majority.name,
+    minority_name: theme.minority.name,
+    minority_cap: room.identityCap,
+    ends_at: endsAt,
+  });
+  room.identityTimer = setTimeout(() => resolveIdentitySelect(room.id), IDENTITY_SELECT_DURATION * 1000);
+}
+
+function handleChooseIdentity(ws, msg) {
+  const info = world.get(ws);
+  if (!info || !info.roomId || info.roomId !== msg.room_id) return;
+  const room = rooms.get(info.roomId);
+  if (!room || !room.pendingTheme) return;
+
+  const choice = msg.choice === "minority" ? "minority" : "majority";
+  if (choice === "minority" && room.identityChoices.get(info.client_id) !== "minority") {
+    const minorityCount = [...room.identityChoices.values()].filter((c) => c === "minority").length;
+    if (minorityCount >= room.identityCap) {
+      send(ws, { type: "identity_full", choice: "minority" });
+      return;
+    }
+  }
+  room.identityChoices.set(info.client_id, choice);
+
+  const minorityCount = [...room.identityChoices.values()].filter((c) => c === "minority").length;
+  broadcastRoom(room, {
+    type: "identity_update",
+    room_id: room.id,
+    minority_count: minorityCount,
+    minority_cap: room.identityCap,
+  });
+
+  if (room.identityChoices.size >= room.members.size) {
+    clearTimeout(room.identityTimer);
+    resolveIdentitySelect(room.id);
+  }
+}
+
+function resolveIdentitySelect(roomId) {
+  const room = rooms.get(roomId);
+  if (!room || !room.pendingTheme) return;
+  const theme = room.pendingTheme;
+  const choices = room.identityChoices;
+  room.pendingTheme = null;
+  room.identityTimer = null;
+  initGame(room, theme, choices);
+  beginIntro(room);
+  if (room.public) broadcastGameList();
+}
+
+// A short "Game Master" beat between role assignment and round 1 -- players
+// already have their character card by this point, this just explains the
+// rules (player/imposter counts, round structure) before the clock starts.
+function beginIntro(room) {
+  const g = room.game;
+  g.phase = "intro";
+  const introEndsAt = Date.now() + GM_INTRO_DURATION * 1000;
+  broadcastRoom(room, {
+    type: "game_intro",
+    room_id: room.id,
+    theme: g.theme,
+    player_count: g.alive.size,
+    imposter_count: g.imposters.size,
+    rounds_max: FINAL_ROUND,
+    discussion_sec: DISCUSSION_DURATION,
+    intro_ends_at: introEndsAt,
+  });
+  g.phaseTimer = setTimeout(() => beginRound(room, 1), GM_INTRO_DURATION * 1000);
 }
 
 function beginRound(room, roundNum) {
@@ -640,8 +790,17 @@ function nextRoomOrigin() {
   return { x: roomSeq * 60, y: 0, z: -3000 };
 }
 
-function broadcastRoom(room, obj) {
-  for (const ws of room.members) send(ws, obj);
+function broadcastRoom(room, obj, exceptWs) {
+  for (const ws of room.members) {
+    if (ws !== exceptWs) send(ws, obj);
+  }
+  // Spectators (see handleSpectateGame) get everything a member would --
+  // that's the whole point of watching -- just never a message only a member
+  // can act on (vote buttons, the role card), since those are sent directly
+  // to individual member sockets, not broadcast through here.
+  for (const ws of room.spectators) {
+    if (ws !== exceptWs) send(ws, obj);
+  }
 }
 
 function tryStartInviteRound() {
@@ -705,10 +864,27 @@ function resolveInviteRound(inviteId) {
   if (accepted.length >= 2) createRoom(accepted);
 }
 
-function createRoom(memberWs) {
+function createRoom(memberWs, opts = {}) {
   const roomId = randomId();
   const origin = nextRoomOrigin();
-  const room = { id: roomId, members: new Set(memberWs), skipVotes: new Set(), started: false };
+  const startsAt = Date.now() + ROOM_DURATION * 1000;
+  // Whoever created the room picked this up front (see handleCreateGame /
+  // handleStartGroupGame); themeObj stays null when there was no single
+  // picker (the anonymous matchmaking sweep) or they chose "Surprise Me" --
+  // beginIdentitySelect randomizes it once the game actually starts instead.
+  const themeObj = resolveNamedTheme(opts.theme);
+  const room = {
+    id: roomId,
+    members: new Set(memberWs),
+    spectators: new Set(),
+    skipVotes: new Set(),
+    started: false,
+    public: !!opts.public,
+    themeObj,
+    theme: themeObj ? themeObj.title : null,
+    origin,
+    startsAt,
+  };
 
   const memberList = memberWs.map((ws) => {
     const info = world.get(ws);
@@ -722,6 +898,7 @@ function createRoom(memberWs) {
   for (const ws of memberWs) {
     send(ws, { type: "room_joined", room_id: roomId, members: memberList, duration_sec: ROOM_DURATION, origin });
   }
+  if (room.public) broadcastGameList();
 }
 
 function handleVoteSkip(ws, msg) {
@@ -743,17 +920,34 @@ function handleVoteSkip(ws, msg) {
 function startRoom(roomId) {
   const room = rooms.get(roomId);
   if (!room || room.started) return;
+  if (room.members.size < 2) {
+    // A public game (see the Games phone app) that nobody else joined in
+    // time -- dissolve it instead of starting a one-player game.
+    broadcastRoom(room, { type: "room_closed", room_id: roomId, reason: "Not enough players joined." });
+    for (const ws of room.members) {
+      const info = world.get(ws);
+      if (info) info.roomId = null;
+    }
+    rooms.delete(roomId);
+    if (room.public) broadcastGameList();
+    return;
+  }
   room.started = true;
   broadcastRoom(room, { type: "room_started", room_id: roomId });
-  initGame(room);
-  beginRound(room, 1);
+  beginIdentitySelect(room);
+  if (room.public) broadcastGameList();
 }
 
 function closeRoom(roomId) {
   const room = rooms.get(roomId);
   if (!room) return;
+  if (room.identityTimer) clearTimeout(room.identityTimer);
   rooms.delete(roomId);
   for (const ws of room.members) {
+    const info = world.get(ws);
+    if (info) info.roomId = null;
+  }
+  for (const ws of room.spectators) {
     const info = world.get(ws);
     if (info) info.roomId = null;
   }
@@ -856,7 +1050,7 @@ function handleLeaveGroup(ws) {
   send(ws, { type: "group_update", group_id: null, code: null, members: [] });
 }
 
-function handleStartGroupGame(ws) {
+function handleStartGroupGame(ws, msg) {
   const info = world.get(ws);
   if (!info || !info.groupId) return;
   const group = groups.get(info.groupId);
@@ -869,7 +1063,141 @@ function handleStartGroupGame(ws) {
     send(ws, { type: "group_error", message: "Need at least 2 group members free to play." });
     return;
   }
-  createRoom(ready);
+  createRoom(ready, { theme: msg.theme });
+}
+
+// ---------- public games: open lobbies anyone can browse and join ----------
+//
+// Distinct from the random invite sweep (matchmaking picks who plays) and
+// from squads (friends-only, via a share code): a public game is a waiting
+// room anyone free can see listed in the Games phone app and hop into before
+// it fills up or starts, same as "browse games created by other players".
+
+const PUBLIC_GAME_MAX = 7;
+
+function publicGameList() {
+  const list = [];
+  for (const room of rooms.values()) {
+    if (!room.public || room.started) continue;
+    const members = [...room.members].map((ws) => world.get(ws)).filter(Boolean);
+    if (members.length === 0) continue;
+    list.push({
+      room_id: room.id,
+      host: members[0].profile.username,
+      theme: room.theme || "Surprise Me",
+      members: members.map((info) => info.profile.username),
+      count: members.length,
+      max: PUBLIC_GAME_MAX,
+    });
+  }
+  return list;
+}
+
+function broadcastGameList() {
+  broadcast({ type: "game_list", games: publicGameList() });
+}
+
+function handleCreateGame(ws, msg) {
+  const info = world.get(ws);
+  if (!info) return;
+  if (info.roomId || info.pendingInvite) {
+    send(ws, { type: "public_game_error", message: "Finish up where you are first." });
+    return;
+  }
+  createRoom([ws], { public: true, theme: msg.theme });
+}
+
+function handleListThemes(ws) {
+  send(ws, { type: "theme_list", themes: GAME_THEMES.map((t) => t.title) });
+}
+
+function handleListGames(ws) {
+  send(ws, { type: "game_list", games: publicGameList() });
+}
+
+function handleJoinGame(ws, msg) {
+  const info = world.get(ws);
+  if (!info) return;
+  if (info.roomId || info.pendingInvite) {
+    send(ws, { type: "public_game_error", message: "Finish up where you are first." });
+    return;
+  }
+  const room = rooms.get(msg.room_id);
+  if (!room || !room.public || room.started || room.members.size >= PUBLIC_GAME_MAX) {
+    send(ws, { type: "public_game_error", message: "That game is no longer open." });
+    return;
+  }
+  room.members.add(ws);
+  info.roomId = room.id;
+  const memberList = [...room.members].map((memberWs) => {
+    const memberInfo = world.get(memberWs);
+    return { client_id: memberInfo.client_id, username: memberInfo.profile.username };
+  });
+  const remainingSec = Math.max(0, (room.startsAt - Date.now()) / 1000);
+  send(ws, { type: "room_joined", room_id: room.id, members: memberList, duration_sec: remainingSec, origin: room.origin });
+  broadcastRoom(room, { type: "room_member_joined", room_id: room.id, members: memberList }, ws);
+  broadcastGameList();
+}
+
+// ---------- twitch: spectating an already-running game ----------
+//
+// Read-only: a spectator gets added to room.spectators (not room.members),
+// so every bit of game logic that only ever looks at room.members / the
+// game's own alive set (vote tallying, win conditions, usernameFor, ...)
+// simply never sees them -- no separate "ignore spectators" checks needed
+// anywhere else. They receive the same round/vote/reveal broadcasts a
+// player gets (see broadcastRoom) so they can watch it unfold.
+
+function watchableGameList() {
+  const list = [];
+  for (const room of rooms.values()) {
+    if (!room.started || !room.game || room.game.phase === "ended") continue;
+    const members = [...room.members].map((ws) => world.get(ws)).filter(Boolean);
+    list.push({
+      room_id: room.id,
+      theme: room.game.theme,
+      players: members.map((info) => info.profile.username),
+      round: room.game.round,
+      phase: room.game.phase,
+    });
+  }
+  return list;
+}
+
+function handleListWatchable(ws) {
+  send(ws, { type: "watchable_list", games: watchableGameList() });
+}
+
+function handleSpectateGame(ws, msg) {
+  const info = world.get(ws);
+  if (!info) return;
+  if (info.roomId || info.pendingInvite) {
+    send(ws, { type: "public_game_error", message: "Finish up where you are first." });
+    return;
+  }
+  const room = rooms.get(msg.room_id);
+  if (!room || !room.started || !room.game || room.game.phase === "ended") {
+    send(ws, { type: "public_game_error", message: "That game isn't running anymore." });
+    return;
+  }
+  info.roomId = room.id;
+  room.spectators.add(ws);
+  const members = [...room.members].map((memberWs) => world.get(memberWs)).filter(Boolean);
+  send(ws, {
+    type: "spectate_started",
+    room_id: room.id,
+    theme: room.game.theme,
+    players: members.map((memberInfo) => memberInfo.profile.username),
+    round: room.game.round,
+  });
+}
+
+function handleStopSpectating(ws) {
+  const info = world.get(ws);
+  if (!info || !info.roomId) return;
+  const room = rooms.get(info.roomId);
+  if (room) room.spectators.delete(ws);
+  info.roomId = null;
 }
 
 async function persistPosition(info) {
@@ -919,6 +1247,8 @@ async function handleLeave(ws) {
     const room = rooms.get(info.roomId);
     if (room) {
       room.members.delete(ws);
+      room.spectators.delete(ws);
+      if (room.identityChoices) room.identityChoices.delete(info.client_id);
       if (room.members.size < 2 && !room.started) {
         clearTimeout(room.timer);
         broadcastRoom(room, { type: "room_closed", room_id: info.roomId, reason: "Not enough players left." });
@@ -927,8 +1257,15 @@ async function handleLeave(ws) {
           if (memberInfo) memberInfo.roomId = null;
         }
         rooms.delete(info.roomId);
-      } else if (room.game && room.game.phase !== "ended") {
-        handleMidGameDeparture(room, info.client_id);
+        if (room.public) broadcastGameList();
+      } else {
+        if (room.public) broadcastGameList();
+        if (room.pendingTheme && room.identityChoices.size >= room.members.size) {
+          clearTimeout(room.identityTimer);
+          resolveIdentitySelect(room.id);
+        } else if (room.game && room.game.phase !== "ended") {
+          handleMidGameDeparture(room, info.client_id);
+        }
       }
     }
   }
@@ -977,12 +1314,20 @@ const handlers = {
   chat: handleChat,
   invite_response: handleInviteResponse,
   vote_skip: handleVoteSkip,
+  choose_identity: handleChooseIdentity,
   cast_vote: handleCastVote,
   continuation_vote: handleContinuationVote,
   create_group: handleCreateGroup,
   join_group: handleJoinGroup,
   leave_group: handleLeaveGroup,
   start_group_game: handleStartGroupGame,
+  create_game: handleCreateGame,
+  list_games: handleListGames,
+  join_game: handleJoinGame,
+  list_themes: handleListThemes,
+  list_watchable: handleListWatchable,
+  spectate_game: handleSpectateGame,
+  stop_spectating: handleStopSpectating,
 };
 
 const httpServer = http.createServer((req, res) => {

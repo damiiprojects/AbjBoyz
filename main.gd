@@ -158,6 +158,52 @@ var _my_group_id: Variant = null
 var _my_group_code := ""
 var _my_group_members: Array = []
 
+# ---------- browse games (phone app) ----------
+# Open, non-squad games anyone free can see and hop into before they fill up
+# or start -- separate from the random "NEXT GAME IN" sweep (which auto-picks
+# who plays) and from squads (friends-only, via a share code).
+var phone_games_view: Control
+var games_status_label: Label
+var games_list_box: VBoxContainer
+var games_create_button: Button
+
+# ---------- settings (phone app) ----------
+var phone_settings_view: Control
+var settings_master_slider: HSlider
+var settings_music_slider: HSlider
+var settings_sfx_slider: HSlider
+
+# ---------- twitch: spectate other players' active games (phone app) ----------
+# View-only -- a spectator sees the same round/vote/reveal updates a player
+# would, just without a 3D presence in that room or any way to vote/chat.
+var phone_twitch_view: Control
+var twitch_status_label: Label
+var twitch_list_box: VBoxContainer
+var _spectating_room_id: Variant = null
+
+# ---------- stats (phone app, placeholder) ----------
+var phone_stats_view: Control
+
+# ---------- theme picker: choose which "Guess ___" game to play before
+# create_game fires, instead of the server picking at random; also lets the
+# player write their own by filling in a blank ----------
+var phone_theme_picker_view: Control
+var theme_picker_list_box: VBoxContainer
+var _pending_theme_return_view: Control = null
+var _available_themes: Array = []
+var phone_custom_theme_view: Control
+var custom_theme_template_option: OptionButton
+var custom_theme_word_edit: LineEdit
+
+# ---------- identity select: once a game actually starts, each player picks
+# which of the theme's two identities they want (instead of the server
+# assigning it at random); whoever picks the minority card (capped) is the
+# one the rest hunt for ----------
+var _identity_majority_name := ""
+var _identity_minority_name := ""
+var _identity_cap := 1
+var _identity_chosen := false
+
 # ---------- global "next game" countdown ----------
 var next_game_panel: PanelContainer
 var next_game_label: Label
@@ -217,7 +263,7 @@ var game_continue_box: HBoxContainer
 var game_done_button: Button
 
 var game_active := false
-# "discussion" | "voting" | "tiebreak_defense" | "tiebreak_voting" |
+# "intro" | "discussion" | "voting" | "tiebreak_defense" | "tiebreak_voting" |
 # "continuation_vote" | "ended" -- mirrors the server's own room.game.phase,
 # used here only to decide which vote buttons (if any) are legal right now.
 var game_phase := ""
@@ -247,6 +293,9 @@ var _bottom_panels: Array = []
 
 func _ready() -> void:
 	rng.randomize()
+	_setup_audio_buses()
+	_load_audio_settings()
+	_build_audio_players()
 	client_id = _load_or_create_client_id()
 	_build_main_map()
 	_build_char_customization()
@@ -270,7 +319,12 @@ func _ready() -> void:
 	net.room_vote_update.connect(_on_net_room_vote_update)
 	net.room_started.connect(_on_net_room_started)
 	net.room_closed.connect(_on_net_room_closed)
+	net.identity_select.connect(_on_net_identity_select)
+	net.identity_update.connect(_on_net_identity_update)
+	net.identity_full.connect(_on_net_identity_full)
+	net.game_intro.connect(_on_net_game_intro)
 	net.game_role_received.connect(_on_net_game_role)
+	net.room_member_joined.connect(_on_net_room_member_joined)
 	net.game_round_start.connect(_on_net_round_start)
 	net.game_voting_start.connect(_on_net_voting_start)
 	net.game_round_result.connect(_on_net_round_result)
@@ -282,10 +336,132 @@ func _ready() -> void:
 	net.next_game_countdown.connect(_on_net_next_game_countdown)
 	net.group_update.connect(_on_net_group_update)
 	net.group_error.connect(_on_net_group_error)
+	net.game_list.connect(_on_net_game_list)
+	net.public_game_error.connect(_on_net_public_game_error)
+	net.theme_list.connect(_on_net_theme_list)
+	net.watchable_list.connect(_on_net_watchable_list)
+	net.spectate_started.connect(_on_net_spectate_started)
 	net.ensure_connected()
 
 	await net.connection_ready
 	_refresh_menu_panel()
+
+
+const AUDIO_SETTINGS_PATH := "user://settings.cfg"
+
+
+func _setup_audio_buses() -> void:
+	for bus_name in ["Music", "SFX"]:
+		if AudioServer.get_bus_index(bus_name) == -1:
+			AudioServer.add_bus()
+			var idx := AudioServer.bus_count - 1
+			AudioServer.set_bus_name(idx, bus_name)
+			AudioServer.set_bus_send(idx, "Master")
+
+
+func _set_audio_volume(bus_name: String, linear: float) -> void:
+	var idx := AudioServer.get_bus_index(bus_name)
+	if idx == -1:
+		return
+	AudioServer.set_bus_volume_db(idx, linear_to_db(clamp(linear, 0.0001, 1.0)))
+	AudioServer.set_bus_mute(idx, linear <= 0.0001)
+
+
+func _audio_linear_volume(bus_name: String) -> float:
+	var idx := AudioServer.get_bus_index(bus_name)
+	if idx == -1:
+		return 1.0
+	return db_to_linear(AudioServer.get_bus_volume_db(idx))
+
+
+func _save_audio_settings() -> void:
+	var cfg := ConfigFile.new()
+	cfg.set_value("audio", "master", _audio_linear_volume("Master"))
+	cfg.set_value("audio", "music", _audio_linear_volume("Music"))
+	cfg.set_value("audio", "sfx", _audio_linear_volume("SFX"))
+	cfg.save(AUDIO_SETTINGS_PATH)
+
+
+func _load_audio_settings() -> void:
+	var cfg := ConfigFile.new()
+	if cfg.load(AUDIO_SETTINGS_PATH) == OK:
+		_set_audio_volume("Master", cfg.get_value("audio", "master", 1.0))
+		_set_audio_volume("Music", cfg.get_value("audio", "music", 0.5))
+		_set_audio_volume("SFX", cfg.get_value("audio", "sfx", 0.8))
+	else:
+		_set_audio_volume("Music", 0.5)
+		_set_audio_volume("SFX", 0.8)
+
+
+func _on_settings_app_pressed() -> void:
+	phone_home_view.visible = false
+	phone_settings_view.visible = true
+	settings_master_slider.value = _audio_linear_volume("Master")
+	settings_music_slider.value = _audio_linear_volume("Music")
+	settings_sfx_slider.value = _audio_linear_volume("SFX")
+
+
+func _on_settings_back_pressed() -> void:
+	phone_settings_view.visible = false
+	phone_home_view.visible = true
+
+
+func _on_settings_volume_changed(value: float, bus_name: String) -> void:
+	_set_audio_volume(bus_name, value)
+	_save_audio_settings()
+
+
+func _on_stats_app_pressed() -> void:
+	phone_home_view.visible = false
+	phone_stats_view.visible = true
+
+
+func _on_stats_back_pressed() -> void:
+	phone_stats_view.visible = false
+	phone_home_view.visible = true
+
+
+# ---------- sound effects (Kenney "Interface Sounds", CC0) ----------
+
+const SFX_DIR := "res://assets/audio/sfx/"
+const SFX_FILES := {
+	"click": "click_001.wav",
+	"confirm": "confirmation_002.wav",
+	"error": "error_002.wav",
+	"open": "open_002.wav",
+	"close": "close_002.wav",
+	"select": "select_004.wav",
+}
+const SFX_POOL_SIZE := 4
+
+var _sfx_streams: Dictionary = {}
+var _sfx_players: Array = []
+var _sfx_player_index := 0
+
+
+func _build_audio_players() -> void:
+	for key in SFX_FILES:
+		var stream := load(SFX_DIR + SFX_FILES[key])
+		if stream:
+			_sfx_streams[key] = stream
+	for i in range(SFX_POOL_SIZE):
+		var player := AudioStreamPlayer.new()
+		player.bus = "SFX"
+		add_child(player)
+		_sfx_players.append(player)
+
+
+func _play_sfx(sfx_name: String) -> void:
+	if not _sfx_streams.has(sfx_name) or _sfx_players.is_empty():
+		return
+	var player: AudioStreamPlayer = _sfx_players[_sfx_player_index]
+	_sfx_player_index = (_sfx_player_index + 1) % _sfx_players.size()
+	player.stream = _sfx_streams[sfx_name]
+	player.play()
+
+
+func _play_click_sfx() -> void:
+	_play_sfx("click")
 
 
 func _process(delta: float) -> void:
@@ -327,7 +503,7 @@ func _process(delta: float) -> void:
 		current_room["time_left"] = max(0.0, current_room["time_left"] - delta)
 		var t: int = int(current_room["time_left"])
 		room_timer_label.text = "%d:%02d" % [t / 60, t % 60]
-	if game_active and game_phase in ["discussion", "voting", "tiebreak_defense", "tiebreak_voting", "continuation_vote"]:
+	if game_active and game_phase in ["identity_select", "intro", "discussion", "voting", "tiebreak_defense", "tiebreak_voting", "continuation_vote"]:
 		var remaining: int = int(max(0.0, _game_phase_end_unix - Time.get_unix_time_from_system()))
 		game_timer_label.text = "%d:%02d" % [remaining / 60, remaining % 60]
 	# Shown only while out in the open world and not already mid-game -- a
@@ -778,75 +954,107 @@ func _build_ui() -> void:
 	sit_button.theme = theme
 
 
-const KENNEY_UI_DIR := "res://assets/ui/kenney/"
+const ACCENT_BLUE_BG := Color(0.16, 0.55, 0.95)
+const ACCENT_BLUE_RIM := Color(0.06, 0.32, 0.62)
+const ACCENT_GREEN_BG := Color(0.18, 0.78, 0.38)
+const ACCENT_GREEN_RIM := Color(0.07, 0.46, 0.2)
+const ACCENT_RED_BG := Color(0.95, 0.27, 0.3)
+const ACCENT_RED_RIM := Color(0.58, 0.12, 0.14)
 
-# Kenney's button art (192x64, from the free CC0 "UI Pack") is a beveled,
-# gradient-shaded rounded rect with a darker rim along the bottom edge --
-# real dimension and gloss instead of a flat tinted rectangle. The "Grey"
-# color is actually a near-white gradient, so neutral buttons tint it dark
-# via modulate_color (which multiplies the texture, preserving its
-# highlight/shadow shading) rather than needing a separate dark source image.
-# Margins below protect that corner rounding + bottom rim from nine-patch
-# stretch distortion; found by sampling the source PNG's alpha/color channels.
-func _kenney_stylebox(path: String, modulate: Color, content_lr: int = 28, content_tb: int = 16) -> StyleBoxTexture:
-	var sb := StyleBoxTexture.new()
-	sb.texture = load(path)
-	sb.texture_margin_left = 10
-	sb.texture_margin_right = 10
-	sb.texture_margin_top = 8
-	sb.texture_margin_bottom = 10
-	sb.content_margin_left = content_lr
-	sb.content_margin_right = content_lr
-	sb.content_margin_top = content_tb
-	sb.content_margin_bottom = content_tb
-	sb.modulate_color = modulate
+# "Juicy" chunky game button: a flat saturated color with a thick darker
+# bottom rim standing in for a drop-shadow/bevel, the same move Duolingo,
+# Kahoot and most casual party-game UIs use to make a flat rectangle read as
+# a pressable 3D button. Pressed state thins the rim down to almost nothing
+# so the button visibly sinks when clicked.
+func _chunky_button_style(bg: Color, rim: Color, pressed: bool = false) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = bg
+	sb.set_corner_radius_all(16)
+	sb.border_color = rim
+	sb.border_width_bottom = 3 if pressed else 8
+	sb.border_width_top = 0
+	sb.border_width_left = 0
+	sb.border_width_right = 0
+	sb.content_margin_left = 28
+	sb.content_margin_right = 28
+	sb.content_margin_top = 14 if pressed else 10
+	sb.content_margin_bottom = 10 if pressed else 14
 	return sb
 
 
-# Re-skins one specific button with a Kenney color accent (Blue/Green/Red),
-# for the handful of buttons that are a clear "go"/"yes"/"stop" action --
-# everything else just inherits the shared neutral theme below.
-func _style_accent_button(btn: Button, color_dir: String) -> void:
-	var base := KENNEY_UI_DIR + "PNG/" + color_dir + "/Default/"
-	btn.add_theme_stylebox_override("normal", _kenney_stylebox(base + "button_rectangle_depth_gradient.png", Color(1, 1, 1)))
-	btn.add_theme_stylebox_override("hover", _kenney_stylebox(base + "button_rectangle_depth_gradient.png", Color(1.15, 1.15, 1.15)))
-	btn.add_theme_stylebox_override("pressed", _kenney_stylebox(base + "button_rectangle_gradient.png", Color(0.85, 0.85, 0.85)))
-	btn.add_theme_stylebox_override("disabled", _kenney_stylebox(base + "button_rectangle_gradient.png", Color(1, 1, 1, 0.4)))
+# Re-skins one specific button with a bold accent color (blue/green/red), for
+# the handful of buttons that are a clear "go"/"yes"/"stop" action -- every
+# other button just inherits the shared neutral theme below.
+func _style_accent_button(btn: Button, bg: Color, rim: Color) -> void:
+	btn.add_theme_stylebox_override("normal", _chunky_button_style(bg, rim))
+	btn.add_theme_stylebox_override("hover", _chunky_button_style(bg.lightened(0.12), rim))
+	btn.add_theme_stylebox_override("pressed", _chunky_button_style(bg.darkened(0.08), rim, true))
+	btn.add_theme_stylebox_override("disabled", _chunky_button_style(bg.darkened(0.3), rim.darkened(0.3)))
 	btn.add_theme_color_override("font_color", Color(1, 1, 1))
 	btn.add_theme_color_override("font_hover_color", Color(1, 1, 1))
-	btn.add_theme_color_override("font_pressed_color", Color(0.9, 0.9, 0.9))
+	btn.add_theme_color_override("font_pressed_color", Color(0.95, 0.95, 0.95))
+	btn.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.35))
+	btn.add_theme_constant_override("outline_size", 4)
+	btn.pressed.connect(_play_click_sfx)
 
 
 func _build_theme() -> Theme:
 	var theme := Theme.new()
 	theme.default_font_size = 30
-	var kenney_font := load(KENNEY_UI_DIR + "Font/Kenney Future.ttf")
-	if kenney_font:
-		theme.default_font = kenney_font
+	# Baloo 2 (OFL, Google Fonts) -- a heavy, bouncy, rounded display font with
+	# real "casual mobile game" weight, swapped in after Kenney's font read as
+	# cheap plastic and two plainer sans picks (Rubik, Fredoka) still read as
+	# too flat/boring. Bold (700) keeps every label chunky and game-like.
+	var game_font_source := load("res://assets/ui/fonts/Baloo2.ttf")
+	if game_font_source:
+		var game_font := FontVariation.new()
+		game_font.base_font = game_font_source
+		game_font.variation_opentype = {"wght": 700}
+		theme.default_font = game_font
 
-	var grey_base := KENNEY_UI_DIR + "PNG/Grey/Default/"
-	theme.set_stylebox("normal", "Button", _kenney_stylebox(grey_base + "button_rectangle_depth_gradient.png", Color(0.26, 0.26, 0.3)))
-	theme.set_stylebox("hover", "Button", _kenney_stylebox(grey_base + "button_rectangle_depth_gradient.png", Color(0.38, 0.38, 0.43)))
-	theme.set_stylebox("pressed", "Button", _kenney_stylebox(grey_base + "button_rectangle_gradient.png", Color(0.16, 0.16, 0.18)))
-	theme.set_stylebox("disabled", "Button", _kenney_stylebox(grey_base + "button_rectangle_gradient.png", Color(0.26, 0.26, 0.3, 0.45)))
-	theme.set_color("font_color", "Button", Color(0.95, 0.95, 0.95))
+	# Neutral button: a vivid indigo instead of flat grey -- grey read as the
+	# most "boring" part of the old look.
+	var neutral_bg := Color(0.38, 0.32, 0.9)
+	var neutral_rim := Color(0.22, 0.17, 0.58)
+	theme.set_stylebox("normal", "Button", _chunky_button_style(neutral_bg, neutral_rim))
+	theme.set_stylebox("hover", "Button", _chunky_button_style(neutral_bg.lightened(0.12), neutral_rim))
+	theme.set_stylebox("pressed", "Button", _chunky_button_style(neutral_bg.darkened(0.08), neutral_rim, true))
+	theme.set_stylebox("disabled", "Button", _chunky_button_style(neutral_bg.darkened(0.3), neutral_rim.darkened(0.3)))
+	theme.set_color("font_color", "Button", Color(1, 1, 1))
 	theme.set_color("font_hover_color", "Button", Color(1, 1, 1))
-	theme.set_color("font_pressed_color", "Button", Color(0.85, 0.85, 0.85))
-	theme.set_color("font_disabled_color", "Button", Color(0.7, 0.7, 0.7, 0.6))
+	theme.set_color("font_pressed_color", "Button", Color(0.95, 0.95, 0.95))
+	theme.set_color("font_disabled_color", "Button", Color(0.8, 0.8, 0.85, 0.6))
+	theme.set_color("font_outline_color", "Button", Color(0, 0, 0, 0.35))
+	theme.set_constant("outline_size", "Button", 4)
 
-	var extra_base := KENNEY_UI_DIR + "PNG/Extra/Default/"
-	theme.set_stylebox("normal", "LineEdit", _kenney_stylebox(extra_base + "input_rectangle.png", Color(0.14, 0.14, 0.16), 20, 14))
-	theme.set_stylebox("focus", "LineEdit", _kenney_stylebox(extra_base + "input_outline_rectangle.png", Color(0.3, 0.55, 0.9), 20, 14))
+	var input_box := StyleBoxFlat.new()
+	input_box.bg_color = Color(0.1, 0.08, 0.2)
+	input_box.set_corner_radius_all(14)
+	input_box.border_width_bottom = 4
+	input_box.border_color = neutral_rim
+	input_box.content_margin_left = 20
+	input_box.content_margin_right = 20
+	input_box.content_margin_top = 12
+	input_box.content_margin_bottom = 12
+	theme.set_stylebox("normal", "LineEdit", input_box)
+
+	var input_focus := input_box.duplicate()
+	input_focus.border_color = Color(0.35, 0.65, 1.0)
+	theme.set_stylebox("focus", "LineEdit", input_focus)
 	theme.set_color("font_color", "LineEdit", Color(0.95, 0.95, 0.95))
 	theme.set_color("font_placeholder_color", "LineEdit", Color(1, 1, 1, 0.4))
 
 	var panel_box := StyleBoxFlat.new()
-	panel_box.bg_color = Color(0.1, 0.1, 0.12, 0.75)
-	panel_box.set_corner_radius_all(14)
+	panel_box.bg_color = Color(0.09, 0.08, 0.16, 0.9)
+	panel_box.set_corner_radius_all(20)
+	panel_box.border_width_top = 5
+	panel_box.border_color = Color(0.45, 0.38, 0.95)
 	panel_box.content_margin_left = 26
 	panel_box.content_margin_right = 26
-	panel_box.content_margin_top = 20
+	panel_box.content_margin_top = 22
 	panel_box.content_margin_bottom = 20
+	panel_box.shadow_size = 12
+	panel_box.shadow_color = Color(0, 0, 0, 0.35)
 	theme.set_stylebox("panel", "PanelContainer", panel_box)
 
 	return theme
@@ -879,7 +1087,7 @@ func _build_menu_panel(layer: CanvasLayer) -> void:
 	continue_button = Button.new()
 	continue_button.text = "Continue"
 	continue_button.pressed.connect(_on_continue_pressed)
-	_style_accent_button(continue_button, "Blue")
+	_style_accent_button(continue_button, ACCENT_BLUE_BG, ACCENT_BLUE_RIM)
 	vbox.add_child(continue_button)
 
 	new_account_button = Button.new()
@@ -918,7 +1126,7 @@ func _build_username_panel(layer: CanvasLayer) -> void:
 	var next_button := Button.new()
 	next_button.text = "Next"
 	next_button.pressed.connect(_on_username_next_pressed)
-	_style_accent_button(next_button, "Blue")
+	_style_accent_button(next_button, ACCENT_BLUE_BG, ACCENT_BLUE_RIM)
 	row.add_child(next_button)
 
 	username_error = Label.new()
@@ -959,7 +1167,7 @@ func _build_gender_panel(layer: CanvasLayer) -> void:
 	var next_button := Button.new()
 	next_button.text = "Next"
 	next_button.pressed.connect(_on_gender_next_pressed)
-	_style_accent_button(next_button, "Blue")
+	_style_accent_button(next_button, ACCENT_BLUE_BG, ACCENT_BLUE_RIM)
 	vbox.add_child(next_button)
 
 
@@ -980,7 +1188,7 @@ func _build_preview_panel(layer: CanvasLayer) -> void:
 	enter_button = Button.new()
 	enter_button.text = "Enter Game"
 	enter_button.pressed.connect(_on_enter_game_pressed)
-	_style_accent_button(enter_button, "Blue")
+	_style_accent_button(enter_button, ACCENT_BLUE_BG, ACCENT_BLUE_RIM)
 	vbox.add_child(enter_button)
 
 
@@ -1019,13 +1227,13 @@ func _build_invite_panel(layer: CanvasLayer) -> void:
 	var yes_button := Button.new()
 	yes_button.text = "Yes"
 	yes_button.pressed.connect(_on_invite_yes_pressed)
-	_style_accent_button(yes_button, "Green")
+	_style_accent_button(yes_button, ACCENT_GREEN_BG, ACCENT_GREEN_RIM)
 	row.add_child(yes_button)
 
 	var no_button := Button.new()
 	no_button.text = "No"
 	no_button.pressed.connect(_on_invite_no_pressed)
-	_style_accent_button(no_button, "Red")
+	_style_accent_button(no_button, ACCENT_RED_BG, ACCENT_RED_RIM)
 	row.add_child(no_button)
 
 
@@ -1107,7 +1315,7 @@ func _build_game_panel(layer: CanvasLayer) -> void:
 	game_done_button = Button.new()
 	game_done_button.text = "Done"
 	game_done_button.visible = false
-	game_done_button.pressed.connect(_leave_room)
+	game_done_button.pressed.connect(_on_game_done_pressed)
 	vbox.add_child(game_done_button)
 
 
@@ -1117,7 +1325,7 @@ func _build_sit_button(layer: CanvasLayer) -> void:
 	sit_button.custom_minimum_size = Vector2(140, 56)
 	sit_button.visible = false
 	sit_button.pressed.connect(_on_sit_button_pressed)
-	_style_accent_button(sit_button, "Blue")
+	_style_accent_button(sit_button, ACCENT_BLUE_BG, ACCENT_BLUE_RIM)
 	layer.add_child(sit_button)
 
 
@@ -1302,13 +1510,16 @@ func _build_phone_ui(layer: CanvasLayer) -> void:
 	apps_grid.add_theme_constant_override("v_separation", 18)
 	home_vbox.add_child(apps_grid)
 
-	var messages_icon := _make_app_icon("Messages", Color(0.25, 0.78, 0.4, 1.0), true, _on_messages_app_pressed)
+	var messages_icon := _make_app_icon("Messages", Color(0.25, 0.78, 0.4, 1.0), true, _on_messages_app_pressed, "message")
 	apps_grid.add_child(messages_icon)
 	messages_app_badge_bg = messages_icon.get_meta("badge_bg")
 	messages_app_badge = messages_icon.get_meta("badge_label")
-	apps_grid.add_child(_make_app_icon("Squad", Color(0.45, 0.35, 0.85, 1.0), true, _on_squad_app_pressed))
-	apps_grid.add_child(_make_app_icon("Settings", Color(0.45, 0.47, 0.5, 1.0), false, Callable()))
-	apps_grid.add_child(_make_app_icon("Camera", Color(0.2, 0.2, 0.23, 1.0), false, Callable()))
+	apps_grid.add_child(_make_app_icon("Squad", Color(0.45, 0.35, 0.85, 1.0), true, _on_squad_app_pressed, "people"))
+	apps_grid.add_child(_make_app_icon("Games", Color(0.9, 0.6, 0.15, 1.0), true, _on_games_app_pressed, "dice"))
+	apps_grid.add_child(_make_app_icon("Twitch", Color(0.58, 0.2, 0.9, 1.0), true, _on_twitch_app_pressed, "broadcast"))
+	apps_grid.add_child(_make_app_icon("Stats", Color(0.15, 0.6, 0.65, 1.0), true, _on_stats_app_pressed, "chart"))
+	apps_grid.add_child(_make_app_icon("Settings", Color(0.45, 0.47, 0.5, 1.0), true, _on_settings_app_pressed, "sliders"))
+	apps_grid.add_child(_make_app_icon("Camera", Color(0.2, 0.2, 0.23, 1.0), false, Callable(), "camera"))
 
 	# ---- messages app ----
 	phone_messages_view = MarginContainer.new()
@@ -1428,7 +1639,7 @@ func _build_phone_ui(layer: CanvasLayer) -> void:
 	squad_create_button = Button.new()
 	squad_create_button.text = "Create Squad"
 	squad_create_button.pressed.connect(_on_squad_create_pressed)
-	_style_accent_button(squad_create_button, "Blue")
+	_style_accent_button(squad_create_button, ACCENT_BLUE_BG, ACCENT_BLUE_RIM)
 	squad_vbox.add_child(squad_create_button)
 
 	var squad_join_row := HBoxContainer.new()
@@ -1444,20 +1655,343 @@ func _build_phone_ui(layer: CanvasLayer) -> void:
 	squad_join_button = Button.new()
 	squad_join_button.text = "Join"
 	squad_join_button.pressed.connect(_on_squad_join_pressed)
-	_style_accent_button(squad_join_button, "Blue")
+	_style_accent_button(squad_join_button, ACCENT_BLUE_BG, ACCENT_BLUE_RIM)
 	squad_join_row.add_child(squad_join_button)
 
 	squad_start_button = Button.new()
 	squad_start_button.text = "Start Game"
 	squad_start_button.pressed.connect(_on_squad_start_pressed)
-	_style_accent_button(squad_start_button, "Green")
+	_style_accent_button(squad_start_button, ACCENT_GREEN_BG, ACCENT_GREEN_RIM)
 	squad_vbox.add_child(squad_start_button)
 
 	squad_leave_button = Button.new()
 	squad_leave_button.text = "Leave Squad"
 	squad_leave_button.pressed.connect(_on_squad_leave_pressed)
-	_style_accent_button(squad_leave_button, "Red")
+	_style_accent_button(squad_leave_button, ACCENT_RED_BG, ACCENT_RED_RIM)
 	squad_vbox.add_child(squad_leave_button)
+
+	# ---- games app: browse open games anyone can join (distinct from the
+	# random sweep, which auto-picks who plays, and squads, which are
+	# friends-only via a share code) ----
+	phone_games_view = MarginContainer.new()
+	phone_games_view.add_theme_constant_override("margin_left", 16)
+	phone_games_view.add_theme_constant_override("margin_right", 16)
+	phone_games_view.add_theme_constant_override("margin_top", 30)
+	phone_games_view.add_theme_constant_override("margin_bottom", 16)
+	phone_games_view.visible = false
+	phone_screen.add_child(phone_games_view)
+
+	var games_vbox := VBoxContainer.new()
+	games_vbox.add_theme_constant_override("separation", 14)
+	phone_games_view.add_child(games_vbox)
+
+	var games_header := HBoxContainer.new()
+	games_vbox.add_child(games_header)
+
+	var games_back_button := Button.new()
+	games_back_button.text = "‹"
+	games_back_button.custom_minimum_size = Vector2(48, 48)
+	games_back_button.add_theme_font_size_override("font_size", 30)
+	games_back_button.pressed.connect(_on_games_back_pressed)
+	games_header.add_child(games_back_button)
+
+	var games_title := Label.new()
+	games_title.text = "Games"
+	games_title.add_theme_font_size_override("font_size", 22)
+	games_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	games_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	games_header.add_child(games_title)
+
+	var games_header_spacer := Control.new()
+	games_header_spacer.custom_minimum_size = Vector2(48, 48)
+	games_header.add_child(games_header_spacer)
+
+	games_status_label = Label.new()
+	games_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD
+	games_status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	games_status_label.text = "Open games anyone can join:"
+	games_vbox.add_child(games_status_label)
+
+	games_create_button = Button.new()
+	games_create_button.text = "Create a Game"
+	games_create_button.pressed.connect(_on_games_create_pressed)
+	_style_accent_button(games_create_button, ACCENT_BLUE_BG, ACCENT_BLUE_RIM)
+	games_vbox.add_child(games_create_button)
+
+	games_list_box = VBoxContainer.new()
+	games_list_box.add_theme_constant_override("separation", 8)
+	games_vbox.add_child(games_list_box)
+
+	# ---- settings app: local-only playback controls (nothing here touches
+	# the server/multiplayer state) ----
+	phone_settings_view = MarginContainer.new()
+	phone_settings_view.add_theme_constant_override("margin_left", 16)
+	phone_settings_view.add_theme_constant_override("margin_right", 16)
+	phone_settings_view.add_theme_constant_override("margin_top", 30)
+	phone_settings_view.add_theme_constant_override("margin_bottom", 16)
+	phone_settings_view.visible = false
+	phone_screen.add_child(phone_settings_view)
+
+	var settings_vbox := VBoxContainer.new()
+	settings_vbox.add_theme_constant_override("separation", 18)
+	phone_settings_view.add_child(settings_vbox)
+
+	var settings_header := HBoxContainer.new()
+	settings_vbox.add_child(settings_header)
+
+	var settings_back_button := Button.new()
+	settings_back_button.text = "‹"
+	settings_back_button.custom_minimum_size = Vector2(48, 48)
+	settings_back_button.add_theme_font_size_override("font_size", 30)
+	settings_back_button.pressed.connect(_on_settings_back_pressed)
+	settings_header.add_child(settings_back_button)
+
+	var settings_title := Label.new()
+	settings_title.text = "Settings"
+	settings_title.add_theme_font_size_override("font_size", 22)
+	settings_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	settings_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	settings_header.add_child(settings_title)
+
+	var settings_header_spacer := Control.new()
+	settings_header_spacer.custom_minimum_size = Vector2(48, 48)
+	settings_header.add_child(settings_header_spacer)
+
+	var master_row := VBoxContainer.new()
+	var master_label := Label.new()
+	master_label.text = "Master Volume"
+	master_row.add_child(master_label)
+	settings_master_slider = HSlider.new()
+	settings_master_slider.min_value = 0.0
+	settings_master_slider.max_value = 1.0
+	settings_master_slider.step = 0.01
+	settings_master_slider.value_changed.connect(_on_settings_volume_changed.bind("Master"))
+	master_row.add_child(settings_master_slider)
+	settings_vbox.add_child(master_row)
+
+	var music_row := VBoxContainer.new()
+	var music_label := Label.new()
+	music_label.text = "Music Volume"
+	music_row.add_child(music_label)
+	settings_music_slider = HSlider.new()
+	settings_music_slider.min_value = 0.0
+	settings_music_slider.max_value = 1.0
+	settings_music_slider.step = 0.01
+	settings_music_slider.value_changed.connect(_on_settings_volume_changed.bind("Music"))
+	music_row.add_child(settings_music_slider)
+	settings_vbox.add_child(music_row)
+
+	var sfx_row := VBoxContainer.new()
+	var sfx_label := Label.new()
+	sfx_label.text = "Sound Effects Volume"
+	sfx_row.add_child(sfx_label)
+	settings_sfx_slider = HSlider.new()
+	settings_sfx_slider.min_value = 0.0
+	settings_sfx_slider.max_value = 1.0
+	settings_sfx_slider.step = 0.01
+	settings_sfx_slider.value_changed.connect(_on_settings_volume_changed.bind("SFX"))
+	sfx_row.add_child(settings_sfx_slider)
+	settings_vbox.add_child(sfx_row)
+
+	# ---- twitch app: browse currently-playing games and watch one unfold
+	# (read-only -- see phone_twitch_view's own var comment) ----
+	phone_twitch_view = MarginContainer.new()
+	phone_twitch_view.add_theme_constant_override("margin_left", 16)
+	phone_twitch_view.add_theme_constant_override("margin_right", 16)
+	phone_twitch_view.add_theme_constant_override("margin_top", 30)
+	phone_twitch_view.add_theme_constant_override("margin_bottom", 16)
+	phone_twitch_view.visible = false
+	phone_screen.add_child(phone_twitch_view)
+
+	var twitch_vbox := VBoxContainer.new()
+	twitch_vbox.add_theme_constant_override("separation", 14)
+	phone_twitch_view.add_child(twitch_vbox)
+
+	var twitch_header := HBoxContainer.new()
+	twitch_vbox.add_child(twitch_header)
+
+	var twitch_back_button := Button.new()
+	twitch_back_button.text = "‹"
+	twitch_back_button.custom_minimum_size = Vector2(48, 48)
+	twitch_back_button.add_theme_font_size_override("font_size", 30)
+	twitch_back_button.pressed.connect(_on_twitch_back_pressed)
+	twitch_header.add_child(twitch_back_button)
+
+	var twitch_title := Label.new()
+	twitch_title.text = "Twitch"
+	twitch_title.add_theme_font_size_override("font_size", 22)
+	twitch_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	twitch_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	twitch_header.add_child(twitch_title)
+
+	var twitch_header_spacer := Control.new()
+	twitch_header_spacer.custom_minimum_size = Vector2(48, 48)
+	twitch_header.add_child(twitch_header_spacer)
+
+	twitch_status_label = Label.new()
+	twitch_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD
+	twitch_status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	twitch_status_label.text = "Games in progress right now:"
+	twitch_vbox.add_child(twitch_status_label)
+
+	twitch_list_box = VBoxContainer.new()
+	twitch_list_box.add_theme_constant_override("separation", 8)
+	twitch_vbox.add_child(twitch_list_box)
+
+	# ---- stats app: placeholder for now ----
+	phone_stats_view = MarginContainer.new()
+	phone_stats_view.add_theme_constant_override("margin_left", 16)
+	phone_stats_view.add_theme_constant_override("margin_right", 16)
+	phone_stats_view.add_theme_constant_override("margin_top", 30)
+	phone_stats_view.add_theme_constant_override("margin_bottom", 16)
+	phone_stats_view.visible = false
+	phone_screen.add_child(phone_stats_view)
+
+	var stats_vbox := VBoxContainer.new()
+	stats_vbox.add_theme_constant_override("separation", 14)
+	phone_stats_view.add_child(stats_vbox)
+
+	var stats_header := HBoxContainer.new()
+	stats_vbox.add_child(stats_header)
+
+	var stats_back_button := Button.new()
+	stats_back_button.text = "‹"
+	stats_back_button.custom_minimum_size = Vector2(48, 48)
+	stats_back_button.add_theme_font_size_override("font_size", 30)
+	stats_back_button.pressed.connect(_on_stats_back_pressed)
+	stats_header.add_child(stats_back_button)
+
+	var stats_title := Label.new()
+	stats_title.text = "Stats"
+	stats_title.add_theme_font_size_override("font_size", 22)
+	stats_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	stats_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	stats_header.add_child(stats_title)
+
+	var stats_header_spacer := Control.new()
+	stats_header_spacer.custom_minimum_size = Vector2(48, 48)
+	stats_header.add_child(stats_header_spacer)
+
+	var stats_placeholder := Label.new()
+	stats_placeholder.autowrap_mode = TextServer.AUTOWRAP_WORD
+	stats_placeholder.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	stats_placeholder.text = "Coming soon -- your win/loss record and game history will show up here."
+	stats_vbox.add_child(stats_placeholder)
+
+	# ---- theme picker: a step inserted before create_game/start_group_game
+	# actually fire, so the player (not the server) chooses which "Guess ___"
+	# game gets played; "Surprise Me" keeps the old random behavior. ----
+	phone_theme_picker_view = MarginContainer.new()
+	phone_theme_picker_view.add_theme_constant_override("margin_left", 16)
+	phone_theme_picker_view.add_theme_constant_override("margin_right", 16)
+	phone_theme_picker_view.add_theme_constant_override("margin_top", 30)
+	phone_theme_picker_view.add_theme_constant_override("margin_bottom", 16)
+	phone_theme_picker_view.visible = false
+	phone_screen.add_child(phone_theme_picker_view)
+
+	var theme_picker_vbox := VBoxContainer.new()
+	theme_picker_vbox.add_theme_constant_override("separation", 14)
+	phone_theme_picker_view.add_child(theme_picker_vbox)
+
+	var theme_picker_header := HBoxContainer.new()
+	theme_picker_vbox.add_child(theme_picker_header)
+
+	var theme_picker_back_button := Button.new()
+	theme_picker_back_button.text = "‹"
+	theme_picker_back_button.custom_minimum_size = Vector2(48, 48)
+	theme_picker_back_button.add_theme_font_size_override("font_size", 30)
+	theme_picker_back_button.pressed.connect(_on_theme_picker_back_pressed)
+	theme_picker_header.add_child(theme_picker_back_button)
+
+	var theme_picker_title := Label.new()
+	theme_picker_title.text = "Choose a Game"
+	theme_picker_title.add_theme_font_size_override("font_size", 22)
+	theme_picker_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	theme_picker_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	theme_picker_header.add_child(theme_picker_title)
+
+	var theme_picker_header_spacer := Control.new()
+	theme_picker_header_spacer.custom_minimum_size = Vector2(48, 48)
+	theme_picker_header.add_child(theme_picker_header_spacer)
+
+	var theme_picker_surprise_button := Button.new()
+	theme_picker_surprise_button.text = "🎲 Surprise Me"
+	theme_picker_surprise_button.pressed.connect(_on_theme_picked.bind(""))
+	_style_accent_button(theme_picker_surprise_button, ACCENT_GREEN_BG, ACCENT_GREEN_RIM)
+	theme_picker_vbox.add_child(theme_picker_surprise_button)
+
+	var theme_picker_custom_button := Button.new()
+	theme_picker_custom_button.text = "✏️ Make Your Own"
+	theme_picker_custom_button.pressed.connect(_on_open_custom_theme_pressed)
+	_style_accent_button(theme_picker_custom_button, ACCENT_BLUE_BG, ACCENT_BLUE_RIM)
+	theme_picker_vbox.add_child(theme_picker_custom_button)
+
+	var theme_picker_scroll := ScrollContainer.new()
+	theme_picker_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	theme_picker_vbox.add_child(theme_picker_scroll)
+
+	theme_picker_list_box = VBoxContainer.new()
+	theme_picker_list_box.add_theme_constant_override("separation", 8)
+	theme_picker_list_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	theme_picker_scroll.add_child(theme_picker_list_box)
+
+	# ---- "Make Your Own": pick one of the 3 "Guess ___" phrasings and fill
+	# in the blank, instead of choosing from the curated roster above ----
+	phone_custom_theme_view = MarginContainer.new()
+	phone_custom_theme_view.add_theme_constant_override("margin_left", 16)
+	phone_custom_theme_view.add_theme_constant_override("margin_right", 16)
+	phone_custom_theme_view.add_theme_constant_override("margin_top", 30)
+	phone_custom_theme_view.add_theme_constant_override("margin_bottom", 16)
+	phone_custom_theme_view.visible = false
+	phone_screen.add_child(phone_custom_theme_view)
+
+	var custom_theme_vbox := VBoxContainer.new()
+	custom_theme_vbox.add_theme_constant_override("separation", 14)
+	phone_custom_theme_view.add_child(custom_theme_vbox)
+
+	var custom_theme_header := HBoxContainer.new()
+	custom_theme_vbox.add_child(custom_theme_header)
+
+	var custom_theme_back_button := Button.new()
+	custom_theme_back_button.text = "‹"
+	custom_theme_back_button.custom_minimum_size = Vector2(48, 48)
+	custom_theme_back_button.add_theme_font_size_override("font_size", 30)
+	custom_theme_back_button.pressed.connect(_on_custom_theme_back_pressed)
+	custom_theme_header.add_child(custom_theme_back_button)
+
+	var custom_theme_title := Label.new()
+	custom_theme_title.text = "Make Your Own"
+	custom_theme_title.add_theme_font_size_override("font_size", 22)
+	custom_theme_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	custom_theme_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	custom_theme_header.add_child(custom_theme_title)
+
+	var custom_theme_header_spacer := Control.new()
+	custom_theme_header_spacer.custom_minimum_size = Vector2(48, 48)
+	custom_theme_header.add_child(custom_theme_header_spacer)
+
+	var custom_theme_hint := Label.new()
+	custom_theme_hint.autowrap_mode = TextServer.AUTOWRAP_WORD
+	custom_theme_hint.text = "Pick a phrasing and fill in the blank. Everyone in the room will choose between that and \"Not ___\" once the game starts."
+	custom_theme_vbox.add_child(custom_theme_hint)
+
+	custom_theme_template_option = OptionButton.new()
+	custom_theme_template_option.add_item("Guess the ___")
+	custom_theme_template_option.add_item("Guess who's ___")
+	custom_theme_template_option.add_item("Guess who's the ___")
+	custom_theme_vbox.add_child(custom_theme_template_option)
+
+	custom_theme_word_edit = LineEdit.new()
+	custom_theme_word_edit.placeholder_text = "e.g. Clown, Softest, Richest..."
+	custom_theme_word_edit.max_length = 30
+	custom_theme_word_edit.text_submitted.connect(func(_t): _on_custom_theme_create_pressed())
+	custom_theme_vbox.add_child(custom_theme_word_edit)
+
+	var custom_theme_create_button := Button.new()
+	custom_theme_create_button.text = "Create Game"
+	custom_theme_create_button.pressed.connect(_on_custom_theme_create_pressed)
+	_style_accent_button(custom_theme_create_button, ACCENT_GREEN_BG, ACCENT_GREEN_RIM)
+	custom_theme_vbox.add_child(custom_theme_create_button)
 
 	# ---- small corner icon that opens the phone: a dark app-tile button with
 	# a plain phone-outline glyph and a "Phone" label underneath, matching the
@@ -1531,10 +2065,11 @@ func _build_phone_ui(layer: CanvasLayer) -> void:
 	_update_phone_visibility()
 
 
-# One home-screen app icon: a colored rounded-square button with a label
-# underneath and a hideable unread-count badge. Disabled apps (everything
-# but Messages, for now) are shown dimmed and don't respond to taps.
-func _make_app_icon(label_text: String, color: Color, enabled: bool, on_pressed: Callable) -> VBoxContainer:
+# One home-screen app icon: a colored rounded-square button with a glyph (a
+# real recognizable shape, not just the flat color) drawn on top, a label
+# underneath, and a hideable unread-count badge. Disabled apps are shown
+# dimmed and don't respond to taps.
+func _make_app_icon(label_text: String, color: Color, enabled: bool, on_pressed: Callable, glyph: String = "") -> VBoxContainer:
 	var wrap := VBoxContainer.new()
 	wrap.add_theme_constant_override("separation", 6)
 	wrap.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -1552,7 +2087,10 @@ func _make_app_icon(label_text: String, color: Color, enabled: bool, on_pressed:
 	icon_hover.bg_color = color.lightened(0.12)
 	icon_btn.add_theme_stylebox_override("hover", icon_hover)
 	if enabled and on_pressed.is_valid():
+		icon_btn.pressed.connect(_play_sfx.bind("select"))
 		icon_btn.pressed.connect(on_pressed)
+	if glyph != "":
+		icon_btn.add_child(_build_app_glyph(glyph, enabled))
 	wrap.add_child(icon_btn)
 
 	var badge_bg := PanelContainer.new()
@@ -1582,6 +2120,155 @@ func _make_app_icon(label_text: String, color: Color, enabled: bool, on_pressed:
 	wrap.set_meta("badge_bg", badge_bg)
 	wrap.set_meta("badge_label", badge_label)
 	return wrap
+
+
+# A small recognizable glyph drawn from plain Panels/Polygon2D -- a real icon
+# shape instead of a flat color-coded square, with no external image/font
+# dependency to go wrong. Sized to sit centered over a 72x72 icon button.
+func _build_app_glyph(kind: String, enabled: bool) -> Control:
+	var root := Control.new()
+	root.custom_minimum_size = Vector2(72, 72)
+	root.size = Vector2(72, 72)
+	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var tint := Color(1, 1, 1, 0.95) if enabled else Color(1, 1, 1, 0.45)
+
+	match kind:
+		"message":
+			var bubble := Panel.new()
+			bubble.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			bubble.position = Vector2(18, 20)
+			bubble.size = Vector2(36, 26)
+			var bubble_sb := StyleBoxFlat.new()
+			bubble_sb.bg_color = tint
+			bubble_sb.set_corner_radius_all(8)
+			bubble.add_theme_stylebox_override("panel", bubble_sb)
+			root.add_child(bubble)
+			var tail := Polygon2D.new()
+			tail.color = tint
+			tail.polygon = PackedVector2Array([Vector2(24, 46), Vector2(34, 46), Vector2(24, 54)])
+			root.add_child(tail)
+		"people":
+			var back := Panel.new()
+			back.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			back.position = Vector2(16, 24)
+			back.size = Vector2(24, 24)
+			var back_sb := StyleBoxFlat.new()
+			back_sb.bg_color = Color(tint.r, tint.g, tint.b, tint.a * 0.6)
+			back_sb.set_corner_radius_all(12)
+			back.add_theme_stylebox_override("panel", back_sb)
+			root.add_child(back)
+			var front := Panel.new()
+			front.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			front.position = Vector2(32, 24)
+			front.size = Vector2(24, 24)
+			var front_sb := StyleBoxFlat.new()
+			front_sb.bg_color = tint
+			front_sb.set_corner_radius_all(12)
+			front.add_theme_stylebox_override("panel", front_sb)
+			root.add_child(front)
+		"dice":
+			var face := Panel.new()
+			face.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			face.position = Vector2(16, 16)
+			face.size = Vector2(40, 40)
+			var face_sb := StyleBoxFlat.new()
+			face_sb.bg_color = Color(0, 0, 0, 0)
+			face_sb.set_border_width_all(3)
+			face_sb.border_color = tint
+			face_sb.set_corner_radius_all(8)
+			face.add_theme_stylebox_override("panel", face_sb)
+			root.add_child(face)
+			for p in [Vector2(22, 22), Vector2(42, 22), Vector2(32, 32), Vector2(22, 42), Vector2(42, 42)]:
+				var pip := Panel.new()
+				pip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+				pip.position = p
+				pip.size = Vector2(6, 6)
+				var pip_sb := StyleBoxFlat.new()
+				pip_sb.bg_color = tint
+				pip_sb.set_corner_radius_all(3)
+				pip.add_theme_stylebox_override("panel", pip_sb)
+				root.add_child(pip)
+		"sliders":
+			for i in range(3):
+				var x := 20 + i * 16
+				var track := Panel.new()
+				track.mouse_filter = Control.MOUSE_FILTER_IGNORE
+				track.position = Vector2(x, 18)
+				track.size = Vector2(4, 36)
+				var track_sb := StyleBoxFlat.new()
+				track_sb.bg_color = Color(tint.r, tint.g, tint.b, tint.a * 0.5)
+				track_sb.set_corner_radius_all(2)
+				track.add_theme_stylebox_override("panel", track_sb)
+				root.add_child(track)
+				var knob := Panel.new()
+				knob.mouse_filter = Control.MOUSE_FILTER_IGNORE
+				knob.position = Vector2(x - 3, 18 + i * 10)
+				knob.size = Vector2(10, 10)
+				var knob_sb := StyleBoxFlat.new()
+				knob_sb.bg_color = tint
+				knob_sb.set_corner_radius_all(5)
+				knob.add_theme_stylebox_override("panel", knob_sb)
+				root.add_child(knob)
+		"broadcast":
+			var ring := Panel.new()
+			ring.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			ring.position = Vector2(14, 14)
+			ring.size = Vector2(44, 44)
+			var ring_sb := StyleBoxFlat.new()
+			ring_sb.bg_color = Color(0, 0, 0, 0)
+			ring_sb.set_border_width_all(3)
+			ring_sb.border_color = tint
+			ring_sb.set_corner_radius_all(22)
+			ring.add_theme_stylebox_override("panel", ring_sb)
+			root.add_child(ring)
+			var play := Polygon2D.new()
+			play.color = tint
+			play.polygon = PackedVector2Array([Vector2(28, 24), Vector2(28, 48), Vector2(48, 36)])
+			root.add_child(play)
+		"chart":
+			var heights := [16, 26, 36]
+			for i in range(3):
+				var bar := Panel.new()
+				bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+				var h: int = heights[i]
+				bar.position = Vector2(20 + i * 12, 52 - h)
+				bar.size = Vector2(8, h)
+				var bar_sb := StyleBoxFlat.new()
+				bar_sb.bg_color = tint
+				bar_sb.set_corner_radius_all(3)
+				bar.add_theme_stylebox_override("panel", bar_sb)
+				root.add_child(bar)
+		"camera":
+			var body := Panel.new()
+			body.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			body.position = Vector2(14, 24)
+			body.size = Vector2(44, 30)
+			var body_sb := StyleBoxFlat.new()
+			body_sb.bg_color = tint
+			body_sb.set_corner_radius_all(6)
+			body.add_theme_stylebox_override("panel", body_sb)
+			root.add_child(body)
+			var bump := Panel.new()
+			bump.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			bump.position = Vector2(26, 16)
+			bump.size = Vector2(20, 10)
+			var bump_sb := StyleBoxFlat.new()
+			bump_sb.bg_color = tint
+			bump_sb.set_corner_radius_all(4)
+			bump.add_theme_stylebox_override("panel", bump_sb)
+			root.add_child(bump)
+			var lens := Panel.new()
+			lens.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			lens.position = Vector2(13, 7)
+			lens.size = Vector2(18, 18)
+			var lens_sb := StyleBoxFlat.new()
+			lens_sb.bg_color = Color(0, 0, 0, 0)
+			lens_sb.set_border_width_all(3)
+			lens_sb.border_color = Color(0.1, 0.1, 0.12, 0.9)
+			lens_sb.set_corner_radius_all(9)
+			lens.add_theme_stylebox_override("panel", lens_sb)
+			body.add_child(lens)
+	return root
 
 
 const NAMETAG_COLOR_SELF := Color(0.18, 0.7, 0.3, 0.9)
@@ -1775,15 +2462,23 @@ func _on_phone_button_pressed() -> void:
 
 
 func _open_phone() -> void:
+	_play_sfx("open")
 	phone_open = true
 	chat_open = false
 	phone_home_view.visible = true
 	phone_messages_view.visible = false
 	phone_squad_view.visible = false
+	phone_games_view.visible = false
+	phone_settings_view.visible = false
+	phone_twitch_view.visible = false
+	phone_stats_view.visible = false
+	phone_theme_picker_view.visible = false
+	phone_custom_theme_view.visible = false
 	_update_phone_visibility()
 
 
 func _close_phone() -> void:
+	_play_sfx("close")
 	phone_open = false
 	chat_open = false
 	_update_phone_visibility()
@@ -2149,6 +2844,7 @@ func _on_net_group_error(message: String) -> void:
 func _on_squad_app_pressed() -> void:
 	phone_home_view.visible = false
 	phone_messages_view.visible = false
+	phone_games_view.visible = false
 	phone_squad_view.visible = true
 	_update_squad_view()
 
@@ -2156,6 +2852,209 @@ func _on_squad_app_pressed() -> void:
 func _on_squad_back_pressed() -> void:
 	phone_squad_view.visible = false
 	phone_home_view.visible = true
+
+
+func _on_games_app_pressed() -> void:
+	phone_home_view.visible = false
+	phone_messages_view.visible = false
+	phone_squad_view.visible = false
+	phone_games_view.visible = true
+	net.list_games()
+
+
+func _on_games_back_pressed() -> void:
+	phone_games_view.visible = false
+	phone_home_view.visible = true
+
+
+func _on_games_create_pressed() -> void:
+	_open_theme_picker(phone_games_view)
+
+
+# Shown before create_game actually sends: `return_view` is whichever phone
+# view asked for the picker (just the Games app now), so "back" and a
+# completed pick both land back where the player came from.
+func _open_theme_picker(return_view: Control) -> void:
+	_pending_theme_return_view = return_view
+	return_view.visible = false
+	phone_theme_picker_view.visible = true
+	net.list_themes()
+
+
+func _close_theme_picker() -> void:
+	phone_theme_picker_view.visible = false
+	if _pending_theme_return_view:
+		_pending_theme_return_view.visible = true
+	else:
+		phone_home_view.visible = true
+	_pending_theme_return_view = null
+
+
+func _on_theme_picker_back_pressed() -> void:
+	_close_theme_picker()
+
+
+func _on_theme_picked(theme: String) -> void:
+	net.create_game(theme)
+	_close_theme_picker()
+
+
+func _on_open_custom_theme_pressed() -> void:
+	phone_theme_picker_view.visible = false
+	custom_theme_word_edit.text = ""
+	custom_theme_template_option.selected = 0
+	phone_custom_theme_view.visible = true
+
+
+func _on_custom_theme_back_pressed() -> void:
+	phone_custom_theme_view.visible = false
+	phone_theme_picker_view.visible = true
+
+
+func _on_custom_theme_create_pressed() -> void:
+	var word := custom_theme_word_edit.text.strip_edges()
+	if word.is_empty():
+		return
+	var template_keys := ["guess_the", "guess_whos", "guess_whos_the"]
+	var template: String = template_keys[clampi(custom_theme_template_option.selected, 0, template_keys.size() - 1)]
+	phone_custom_theme_view.visible = false
+	net.create_custom_game(template, word)
+	_close_theme_picker()
+
+
+func _on_net_theme_list(themes: Array) -> void:
+	_available_themes = themes
+	for c in theme_picker_list_box.get_children():
+		c.queue_free()
+	for theme_title in themes:
+		var btn := Button.new()
+		btn.text = str(theme_title)
+		btn.pressed.connect(_on_theme_picked.bind(str(theme_title)))
+		_style_accent_button(btn, ACCENT_BLUE_BG, ACCENT_BLUE_RIM)
+		theme_picker_list_box.add_child(btn)
+
+
+func _on_games_join_pressed(room_id: String) -> void:
+	net.join_game(room_id)
+
+
+func _on_net_game_list(games: Array) -> void:
+	for c in games_list_box.get_children():
+		c.queue_free()
+	if games.is_empty():
+		var empty_label := Label.new()
+		empty_label.text = "No open games right now -- create one!"
+		empty_label.autowrap_mode = TextServer.AUTOWRAP_WORD
+		games_list_box.add_child(empty_label)
+		return
+	for g in games:
+		var row := HBoxContainer.new()
+		var label := Label.new()
+		label.text = "@%s's \"%s\" (%d/%d)" % [g.get("host", "?"), g.get("theme", "Surprise Me"), g.get("count", 0), g.get("max", 7)]
+		label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		label.autowrap_mode = TextServer.AUTOWRAP_WORD
+		row.add_child(label)
+		var join_button := Button.new()
+		join_button.text = "Join"
+		var room_id: String = g.get("room_id", "")
+		join_button.pressed.connect(_on_games_join_pressed.bind(room_id))
+		_style_accent_button(join_button, ACCENT_GREEN_BG, ACCENT_GREEN_RIM)
+		row.add_child(join_button)
+		games_list_box.add_child(row)
+
+
+func _on_net_public_game_error(message: String) -> void:
+	_play_sfx("error")
+	_append_system_log("⚠ " + message)
+
+
+func _on_twitch_app_pressed() -> void:
+	phone_home_view.visible = false
+	phone_twitch_view.visible = true
+	net.list_watchable()
+
+
+func _on_twitch_back_pressed() -> void:
+	phone_twitch_view.visible = false
+	phone_home_view.visible = true
+
+
+func _on_twitch_watch_pressed(room_id: String) -> void:
+	net.spectate_game(room_id)
+
+
+func _on_net_watchable_list(games: Array) -> void:
+	for c in twitch_list_box.get_children():
+		c.queue_free()
+	if games.is_empty():
+		var empty_label := Label.new()
+		empty_label.text = "Nothing in progress to watch right now."
+		empty_label.autowrap_mode = TextServer.AUTOWRAP_WORD
+		twitch_list_box.add_child(empty_label)
+		return
+	for g in games:
+		var row := HBoxContainer.new()
+		var players: Array = g.get("players", [])
+		var label := Label.new()
+		label.text = "%s -- %d players -- Round %d" % [g.get("theme", "?"), players.size(), g.get("round", 0)]
+		label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		label.autowrap_mode = TextServer.AUTOWRAP_WORD
+		row.add_child(label)
+		var watch_button := Button.new()
+		watch_button.text = "Watch"
+		var room_id: String = g.get("room_id", "")
+		watch_button.pressed.connect(_on_twitch_watch_pressed.bind(room_id))
+		_style_accent_button(watch_button, ACCENT_BLUE_BG, ACCENT_BLUE_RIM)
+		row.add_child(watch_button)
+		twitch_list_box.add_child(row)
+
+
+# A Twitch spectator reuses the same game_panel UI a real player's own game
+# uses -- game_is_spectator=true already makes the shared round/voting
+# handlers skip building vote buttons, and no game_role ever arrives for a
+# spectator, so the role card simply never shows. Crucially this does NOT
+# touch current_room/room_instance/player position -- a spectator never
+# physically moved, they're just watching the feed.
+func _on_net_spectate_started(room_id: String, players: Array, round_num: int, theme: String) -> void:
+	_spectating_room_id = room_id
+	_close_phone()
+	game_active = true
+	game_is_spectator = true
+	game_round = round_num
+	game_phase = ""
+	game_alive_ids = []
+	_game_voted_this_phase = false
+	_game_tiebreak_candidates = []
+	game_role_label.visible = false
+	game_info_label.visible = false
+	game_continue_box.visible = false
+	_clear_vote_list()
+	game_phase_label.text = "Spectating"
+	game_timer_label.text = ""
+	game_panel.visible = true
+	game_done_button.text = "Stop Watching"
+	game_done_button.visible = true
+	var names: Array = []
+	for p in players:
+		names.append("@%s" % str(p))
+	_append_system_log("Watching \"%s\" in progress: %s" % [theme, ", ".join(names)])
+
+
+func _on_game_done_pressed() -> void:
+	if _spectating_room_id != null:
+		_stop_spectating()
+	else:
+		_leave_room()
+
+
+func _stop_spectating() -> void:
+	net.stop_spectating()
+	_spectating_room_id = null
+	game_active = false
+	game_phase = ""
+	game_is_spectator = false
+	game_panel.visible = false
+	game_done_button.text = "Done"
 
 
 func _on_squad_create_pressed() -> void:
@@ -2470,6 +3369,21 @@ func _on_net_room_joined(room_id: String, members: Array, duration_sec: float, o
 	_append_system_log("Teleported to a waiting room with %d player(s)." % members.size())
 
 
+# A public game (see the phone's Games app) can pick up new members after you
+# joined it -- update the roster/label only, since re-running the full
+# _on_net_room_joined flow above would wrongly re-teleport/re-seat everyone
+# already there.
+func _on_net_room_member_joined(room_id: String, members: Array) -> void:
+	if current_room == null or current_room["room_id"] != room_id:
+		return
+	current_room["members"] = members
+	var names: Array = []
+	for m in members:
+		names.append("@%s" % m.get("username", "?"))
+	room_members_label.text = "With: %s" % ", ".join(names)
+	_append_system_log("%s joined the waiting room." % names[-1] if not names.is_empty() else "Someone joined the waiting room.")
+
+
 func _on_room_vote_pressed() -> void:
 	if current_room == null:
 		return
@@ -2499,6 +3413,7 @@ func _on_net_room_started(room_id: String) -> void:
 	game_alive_ids = []
 	_game_voted_this_phase = false
 	_game_tiebreak_candidates = []
+	_identity_chosen = false
 	game_role_label.visible = false
 	game_info_label.visible = false
 	game_continue_box.visible = false
@@ -2541,6 +3456,7 @@ func _build_vote_buttons(targets: Array, self_id: String, on_pressed: Callable) 
 func _on_cast_vote_pressed(target_id: String) -> void:
 	if current_room == null or game_is_spectator or _game_voted_this_phase:
 		return
+	_play_sfx("confirm")
 	_game_voted_this_phase = true
 	for b in game_vote_list.get_children():
 		b.disabled = true
@@ -2550,10 +3466,91 @@ func _on_cast_vote_pressed(target_id: String) -> void:
 func _on_continuation_vote_pressed(yes: bool) -> void:
 	if current_room == null or game_is_spectator or _game_voted_this_phase:
 		return
+	_play_sfx("confirm")
 	_game_voted_this_phase = true
 	for b in game_continue_box.get_children():
 		b.disabled = true
 	net.continuation_vote(current_room["room_id"], game_round, yes)
+
+
+# The theme's two identities, as buttons in game_vote_list (reused from the
+# round-vote UI): minority_count is how many players have already claimed
+# the hunted identity, disabling that button once it hits the cap.
+func _build_identity_buttons(minority_count: int) -> void:
+	_clear_vote_list()
+	var majority_button := Button.new()
+	majority_button.text = _identity_majority_name
+	majority_button.disabled = _identity_chosen
+	majority_button.pressed.connect(_on_identity_picked.bind("majority"))
+	game_vote_list.add_child(majority_button)
+
+	var minority_button := Button.new()
+	minority_button.text = "%s (%d/%d)" % [_identity_minority_name, minority_count, _identity_cap]
+	minority_button.disabled = _identity_chosen or minority_count >= _identity_cap
+	minority_button.pressed.connect(_on_identity_picked.bind("minority"))
+	game_vote_list.add_child(minority_button)
+	game_vote_list.visible = true
+
+
+func _on_identity_picked(choice: String) -> void:
+	if current_room == null or game_is_spectator or _identity_chosen:
+		return
+	_play_sfx("confirm")
+	_identity_chosen = true
+	for b in game_vote_list.get_children():
+		b.disabled = true
+	net.choose_identity(current_room["room_id"], choice)
+
+
+func _on_net_identity_select(theme: String, majority_name: String, minority_name: String, minority_cap: int, ends_at: float) -> void:
+	game_phase = "identity_select"
+	_game_phase_end_unix = ends_at / 1000.0
+	_identity_majority_name = majority_name
+	_identity_minority_name = minority_name
+	_identity_cap = minority_cap
+	_identity_chosen = false
+	game_phase_label.text = "Choose your identity"
+	game_role_label.visible = false
+	game_continue_box.visible = false
+	game_done_button.visible = false
+	game_info_label.text = (
+		"Tonight's game: %s\n\n" +
+		"Pick which card you want to play. Whoever picks \"%s\" (up to %d player%s) is the one the rest hunt for."
+	) % [theme, minority_name, minority_cap, "" if minority_cap == 1 else "s"]
+	game_info_label.visible = true
+	_build_identity_buttons(0)
+
+
+func _on_net_identity_update(minority_count: int, minority_cap: int) -> void:
+	_identity_cap = minority_cap
+	if game_phase == "identity_select":
+		_build_identity_buttons(minority_count)
+
+
+func _on_net_identity_full(choice: String) -> void:
+	if choice == "minority" and game_phase == "identity_select":
+		_identity_chosen = false
+		_append_system_log("That identity just filled up -- pick the other one.")
+		_build_identity_buttons(_identity_cap)
+
+
+func _on_net_game_intro(player_count: int, imposter_count: int, rounds_max: int, discussion_sec: int, intro_ends_at: float, theme: String) -> void:
+	game_phase = "intro"
+	game_round = 0
+	game_phase_label.text = "The Game Master"
+	_game_phase_end_unix = intro_ends_at / 1000.0
+	game_vote_list.visible = false
+	game_continue_box.visible = false
+	game_done_button.visible = false
+	var plural := "" if imposter_count == 1 else "s"
+	game_info_label.text = (
+		"Tonight's game: %s\n\n" +
+		"%d players, %d imposter%s among you.\n" +
+		"Up to %d rounds: a %d-minute discussion, then vote someone out.\n" +
+		"The eliminated player's identity stays secret -- they just watch from here on.\n" +
+		"Find the imposter%s before it's too late."
+	) % [theme, player_count, imposter_count, plural, rounds_max, discussion_sec / 60, plural]
+	game_info_label.visible = true
 
 
 func _on_net_game_role(character: Dictionary, is_imposter: bool, fellow_imposters: Array) -> void:
@@ -2697,6 +3694,7 @@ func _on_net_game_over(winner: String, imposters: Array, eliminated_order: Array
 
 	game_info_label.text = "\n".join(lines)
 	game_info_label.visible = true
+	game_done_button.text = "Done"
 	game_done_button.visible = true
 
 
