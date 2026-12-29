@@ -38,9 +38,11 @@ const CAM_ZOOM_MIN := 0.55
 const CAM_ZOOM_MAX := 2.0
 const CAM_ZOOM_WHEEL_STEP := 0.1
 const CAM_DRAG_YAW_SPEED := 0.3
-const PHONE_CORNER_RADIUS := 54
-const PHONE_BEZEL_PX := 10
-const PHONE_ASPECT := 2.15
+const PANEL_WIDTH := 340.0
+const PANEL_MAX_HEIGHT := 560.0
+const PANEL_CORNER_RADIUS := 22
+const PANEL_HEADER_HEIGHT := 54.0
+const PANEL_MARGIN := 24.0
 const NAMETAG_OFFSET := Vector3(0, 2.1, 0)
 const CHAT_BUBBLE_OFFSET := Vector3(0, 2.85, 0)
 const CHAT_BUBBLE_DURATION := 4.0
@@ -66,6 +68,7 @@ var rng := RandomNumberGenerator.new()
 
 var net: Node
 var client_id := ""
+var my_username := ""
 var saved_profile: Variant = null
 var _joined_world := false
 var _pending_spawn: Variant = null
@@ -128,15 +131,27 @@ var gender_panel: Control
 var preview_panel: Control
 var joystick: Control
 var phone_open := false
-var phone_overlay: Control
+var phone_backdrop: Control
 var phone_frame: Control
+var phone_panel_header: PanelContainer
+var phone_panel_header_sb: StyleBoxFlat
+var phone_panel_icon_wrap: Control
+var phone_panel_title: Label
+var _phone_panel_open_amount := 0.0
+var _phone_panel_tween: Tween
 var phone_screen: PanelContainer
-var phone_home_view: Control
 var phone_messages_view: Control
 var chat_log_box: VBoxContainer
 var chat_edit: LineEdit
+var phone_dock_root: Control
 var phone_button_wrap: VBoxContainer
 var phone_button: Button
+var book_open_icon: Control
+var book_closed_icon: Control
+var _phone_button_wrap_dupes: Array = []
+var _quick_tile_size := Vector2.ZERO
+var _phone_dock_open := true
+var _phone_dock_tween: Tween
 var phone_badge: Label
 var messages_app_badge_bg: PanelContainer
 var messages_app_badge: Label
@@ -394,16 +409,10 @@ func _load_audio_settings() -> void:
 
 
 func _on_settings_app_pressed() -> void:
-	phone_home_view.visible = false
 	phone_settings_view.visible = true
 	settings_master_slider.value = _audio_linear_volume("Master")
 	settings_music_slider.value = _audio_linear_volume("Music")
 	settings_sfx_slider.value = _audio_linear_volume("SFX")
-
-
-func _on_settings_back_pressed() -> void:
-	phone_settings_view.visible = false
-	phone_home_view.visible = true
 
 
 func _on_settings_volume_changed(value: float, bus_name: String) -> void:
@@ -412,13 +421,7 @@ func _on_settings_volume_changed(value: float, bus_name: String) -> void:
 
 
 func _on_stats_app_pressed() -> void:
-	phone_home_view.visible = false
 	phone_stats_view.visible = true
-
-
-func _on_stats_back_pressed() -> void:
-	phone_stats_view.visible = false
-	phone_home_view.visible = true
 
 
 # ---------- sound effects (Rob_Marion "Game Audio Starter Pack", CC0) ----------
@@ -554,10 +557,7 @@ func _process(delta: float) -> void:
 					_state_send_accum = 0.0
 					net.send_state(player.global_position.x, player.global_position.y, player.global_position.z, player.rotation.y, player.anim_name)
 				_update_overhead_ui(delta)
-				if phone_open:
-					sit_button.visible = false
-				else:
-					_update_sit_prompt()
+				_update_sit_prompt()
 	if invite_panel.visible:
 		invite_time_left = max(0.0, invite_time_left - delta)
 		invite_timer_label.text = "%ds" % int(ceil(invite_time_left))
@@ -583,17 +583,26 @@ func _process(delta: float) -> void:
 	joystick.size = Vector2(vp_size.x * 0.6, vp_size.y * 0.5)
 	phone_button_wrap.size = phone_button_wrap.get_combined_minimum_size()
 	phone_button_wrap.position = Vector2(vp_size.x - phone_button_wrap.size.x - 24, vp_size.y - phone_button_wrap.size.y - 24)
-	# Keep a modern phone's aspect ratio (~9:19.5) exactly, however tall or
-	# wide the viewport is, so the bezel never looks stretched.
-	var pf_h := minf(760.0, vp_size.y * 0.92)
-	var pf_w := minf(360.0, vp_size.x * 0.85)
-	if pf_w * PHONE_ASPECT > pf_h:
-		pf_w = pf_h / PHONE_ASPECT
-	else:
-		pf_h = pf_w * PHONE_ASPECT
+	# While the dock is open and idle (not mid drop-in/shoot-out animation),
+	# keep the 5 quick tiles stacked above the book; a running tween owns
+	# their position/scale/fade instead -- see _set_phone_dock_open.
+	var _dock_animating: bool = _phone_dock_tween != null and _phone_dock_tween.is_valid() and _phone_dock_tween.is_running()
+	if _phone_dock_open and not _dock_animating:
+		for i in range(_phone_button_wrap_dupes.size()):
+			var tile: Control = _phone_button_wrap_dupes[i]
+			tile.size = _quick_tile_size
+			tile.position = _quick_tile_target_position(i)
+	# A slim side-panel card pinned to the bottom-left corner, not a phone
+	# mockup -- it slides in/out along X with _phone_panel_open_amount (see
+	# _animate_phone_panel), so its resting x is computed here but its
+	# current x is lerped from fully off-screen to that resting spot.
+	var pf_w := minf(PANEL_WIDTH, vp_size.x * 0.85)
+	var pf_h := minf(PANEL_MAX_HEIGHT, vp_size.y * 0.75)
 	var pf_size := Vector2(pf_w, pf_h)
 	phone_frame.size = pf_size
-	phone_frame.position = Vector2(vp_size.x - pf_size.x - 24, vp_size.y - pf_size.y - 24)
+	var resting_x := PANEL_MARGIN
+	var hidden_x := -pf_w - PANEL_MARGIN
+	phone_frame.position = Vector2(lerpf(hidden_x, resting_x, _phone_panel_open_amount), vp_size.y - pf_size.y - PANEL_MARGIN)
 	next_game_panel.size = next_game_panel.get_combined_minimum_size()
 	next_game_panel.position = Vector2((vp_size.x - next_game_panel.size.x) * 0.5, 16)
 	invite_panel.size = invite_panel.get_combined_minimum_size()
@@ -997,6 +1006,7 @@ func _build_ui() -> void:
 	_build_username_panel(layer)
 	_build_gender_panel(layer)
 	_build_preview_panel(layer)
+	_build_phone_backdrop(layer)
 	_build_joystick(layer)
 	_build_phone_ui(layer)
 	_build_next_game_panel(layer)
@@ -1010,7 +1020,7 @@ func _build_ui() -> void:
 	username_panel.theme = theme
 	gender_panel.theme = theme
 	preview_panel.theme = theme
-	phone_overlay.theme = theme
+	phone_frame.theme = theme
 	phone_button.theme = theme
 	next_game_panel.theme = theme
 	invite_panel.theme = theme
@@ -1030,35 +1040,43 @@ const ACCENT_RED_RIM := Color(0.58, 0.12, 0.14)
 # Kahoot and most casual party-game UIs use to make a flat rectangle read as
 # a pressable 3D button. Pressed state thins the rim down to almost nothing
 # so the button visibly sinks when clicked.
-func _chunky_button_style(bg: Color, rim: Color, pressed: bool = false) -> StyleBoxFlat:
+func _chunky_button_style(bg: Color, rim: Color, pressed: bool = false, compact: bool = false) -> StyleBoxFlat:
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = bg
-	sb.set_corner_radius_all(16)
+	sb.set_corner_radius_all(10 if compact else 16)
 	sb.border_color = rim
-	sb.border_width_bottom = 3 if pressed else 8
+	sb.border_width_bottom = (2 if pressed else 4) if compact else (3 if pressed else 8)
 	sb.border_width_top = 0
 	sb.border_width_left = 0
 	sb.border_width_right = 0
-	sb.content_margin_left = 28
-	sb.content_margin_right = 28
-	sb.content_margin_top = 14 if pressed else 10
-	sb.content_margin_bottom = 10 if pressed else 14
+	sb.content_margin_left = 14 if compact else 28
+	sb.content_margin_right = 14 if compact else 28
+	if compact:
+		sb.content_margin_top = 8 if pressed else 10
+		sb.content_margin_bottom = 6 if pressed else 8
+	else:
+		sb.content_margin_top = 14 if pressed else 10
+		sb.content_margin_bottom = 10 if pressed else 14
 	return sb
 
 
 # Re-skins one specific button with a bold accent color (blue/green/red), for
 # the handful of buttons that are a clear "go"/"yes"/"stop" action -- every
-# other button just inherits the shared neutral theme below.
-func _style_accent_button(btn: Button, bg: Color, rim: Color, play_confirm_sfx: bool = true) -> void:
-	btn.add_theme_stylebox_override("normal", _chunky_button_style(bg, rim))
-	btn.add_theme_stylebox_override("hover", _chunky_button_style(bg.lightened(0.12), rim))
-	btn.add_theme_stylebox_override("pressed", _chunky_button_style(bg.darkened(0.08), rim, true))
-	btn.add_theme_stylebox_override("disabled", _chunky_button_style(bg.darkened(0.3), rim.darkened(0.3)))
+# other button just inherits the shared neutral theme below. compact is for
+# buttons living in the slim side panel, where the normal chunky padding
+# (sized for the old big phone mockup/menu screens) is too large.
+func _style_accent_button(btn: Button, bg: Color, rim: Color, play_confirm_sfx: bool = true, compact: bool = false) -> void:
+	btn.add_theme_stylebox_override("normal", _chunky_button_style(bg, rim, false, compact))
+	btn.add_theme_stylebox_override("hover", _chunky_button_style(bg.lightened(0.12), rim, false, compact))
+	btn.add_theme_stylebox_override("pressed", _chunky_button_style(bg.darkened(0.08), rim, true, compact))
+	btn.add_theme_stylebox_override("disabled", _chunky_button_style(bg.darkened(0.3), rim.darkened(0.3), false, compact))
 	btn.add_theme_color_override("font_color", Color(1, 1, 1))
 	btn.add_theme_color_override("font_hover_color", Color(1, 1, 1))
 	btn.add_theme_color_override("font_pressed_color", Color(0.95, 0.95, 0.95))
 	btn.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.35))
-	btn.add_theme_constant_override("outline_size", 4)
+	btn.add_theme_constant_override("outline_size", 2 if compact else 4)
+	if compact:
+		btn.add_theme_font_size_override("font_size", 16)
 	if play_confirm_sfx:
 		btn.pressed.connect(_play_confirm_sfx)
 
@@ -1123,6 +1141,61 @@ func _build_theme() -> Theme:
 	theme.set_stylebox("panel", "PanelContainer", panel_box)
 
 	return theme
+
+
+# A smaller-scale variant of _build_theme, applied only to phone_screen: the
+# slim side panel is a fraction of the old phone mockup's width, and the main
+# theme's font size/button padding (tuned for the big menu screens) swamped
+# it -- everything outside the panel keeps using the regular theme untouched.
+func _build_compact_theme() -> Theme:
+	var t := Theme.new()
+	t.default_font_size = 17
+	var game_font_source := load("res://assets/ui/fonts/Baloo2.ttf")
+	if game_font_source:
+		var game_font := FontVariation.new()
+		game_font.base_font = game_font_source
+		game_font.variation_opentype = {"wght": 700}
+		t.default_font = game_font
+
+	var neutral_bg := Color(0.38, 0.32, 0.9)
+	var neutral_rim := Color(0.22, 0.17, 0.58)
+	t.set_stylebox("normal", "Button", _chunky_button_style(neutral_bg, neutral_rim, false, true))
+	t.set_stylebox("hover", "Button", _chunky_button_style(neutral_bg.lightened(0.12), neutral_rim, false, true))
+	t.set_stylebox("pressed", "Button", _chunky_button_style(neutral_bg.darkened(0.08), neutral_rim, true, true))
+	t.set_stylebox("disabled", "Button", _chunky_button_style(neutral_bg.darkened(0.3), neutral_rim.darkened(0.3), false, true))
+	t.set_color("font_color", "Button", Color(1, 1, 1))
+	t.set_color("font_hover_color", "Button", Color(1, 1, 1))
+	t.set_color("font_pressed_color", "Button", Color(0.95, 0.95, 0.95))
+	t.set_color("font_disabled_color", "Button", Color(0.8, 0.8, 0.85, 0.6))
+	t.set_color("font_outline_color", "Button", Color(0, 0, 0, 0.3))
+	t.set_constant("outline_size", "Button", 2)
+
+	var input_box := StyleBoxFlat.new()
+	input_box.bg_color = Color(0.1, 0.08, 0.2)
+	input_box.set_corner_radius_all(10)
+	input_box.border_width_bottom = 3
+	input_box.border_color = neutral_rim
+	input_box.content_margin_left = 12
+	input_box.content_margin_right = 12
+	input_box.content_margin_top = 8
+	input_box.content_margin_bottom = 8
+	t.set_stylebox("normal", "LineEdit", input_box)
+
+	var input_focus := input_box.duplicate()
+	input_focus.border_color = Color(0.35, 0.65, 1.0)
+	t.set_stylebox("focus", "LineEdit", input_focus)
+	t.set_color("font_color", "LineEdit", Color(0.95, 0.95, 0.95))
+	t.set_color("font_placeholder_color", "LineEdit", Color(1, 1, 1, 0.4))
+
+	var panel_box := StyleBoxFlat.new()
+	panel_box.bg_color = Color(0, 0, 0, 0)
+	panel_box.content_margin_left = 0
+	panel_box.content_margin_right = 0
+	panel_box.content_margin_top = 0
+	panel_box.content_margin_bottom = 0
+	t.set_stylebox("panel", "PanelContainer", panel_box)
+
+	return t
 
 
 func _anchor_bottom(c: Control) -> void:
@@ -1420,6 +1493,10 @@ func _on_sit_button_pressed() -> void:
 # entirely while in a room: everyone is auto-seated there and stays seated
 # for the whole session, so there's nothing for the button to offer.
 func _update_sit_prompt() -> void:
+	if phone_open:
+		sit_button.visible = false
+		_sit_target = null
+		return
 	if current_room != null:
 		sit_button.visible = false
 		_sit_target = null
@@ -1462,137 +1539,100 @@ func _build_joystick(layer: CanvasLayer) -> void:
 # full phone mockup (phone_frame) with a home screen of app icons. Only the
 # Messages app does anything right now; the rest are shown greyed out/
 # disabled so the phone reads as a real device rather than a single chat box.
-func _build_phone_ui(layer: CanvasLayer) -> void:
-	phone_overlay = Button.new()
-	phone_overlay.flat = true
-	phone_overlay.focus_mode = Control.FOCUS_NONE
-	phone_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
-	var overlay_sb := StyleBoxFlat.new()
-	overlay_sb.bg_color = Color(0, 0, 0, 0.55)
-	var overlay_empty := StyleBoxEmpty.new()
-	phone_overlay.add_theme_stylebox_override("normal", overlay_sb)
-	phone_overlay.add_theme_stylebox_override("hover", overlay_sb)
-	phone_overlay.add_theme_stylebox_override("pressed", overlay_sb)
-	phone_overlay.add_theme_stylebox_override("focus", overlay_empty)
-	phone_overlay.pressed.connect(_close_phone)
-	layer.add_child(phone_overlay)
+#
+# phone_backdrop is built and added to `layer` *before* the joystick/dock/sit
+# button (see _build_ui), so it always sits behind them in the sibling order:
+# a tap on any of those still reaches them first, while a tap anywhere else
+# on screen falls through to this and closes the phone, like tapping outside
+# a real popup.
+func _build_phone_backdrop(layer: CanvasLayer) -> void:
+	phone_backdrop = Button.new()
+	phone_backdrop.flat = true
+	phone_backdrop.focus_mode = Control.FOCUS_NONE
+	phone_backdrop.set_anchors_preset(Control.PRESET_FULL_RECT)
+	var backdrop_sb := StyleBoxFlat.new()
+	backdrop_sb.bg_color = Color(0, 0, 0, 0.35)
+	var backdrop_empty := StyleBoxEmpty.new()
+	phone_backdrop.add_theme_stylebox_override("normal", backdrop_sb)
+	phone_backdrop.add_theme_stylebox_override("hover", backdrop_sb)
+	phone_backdrop.add_theme_stylebox_override("pressed", backdrop_sb)
+	phone_backdrop.add_theme_stylebox_override("focus", backdrop_empty)
+	phone_backdrop.pressed.connect(_close_phone)
+	phone_backdrop.visible = false
+	layer.add_child(phone_backdrop)
 
+
+func _build_phone_ui(layer: CanvasLayer) -> void:
 	phone_frame = Control.new()
 	phone_frame.mouse_filter = Control.MOUSE_FILTER_STOP
-	phone_overlay.add_child(phone_frame)
+	layer.add_child(phone_frame)
 
-	# A modern, edge-to-edge bezel: thin uniform rim, no physical home
-	# button, a dynamic-island-style camera pill, and a home-indicator bar.
-	# The bezel's and screen's corner radii are set BEZEL_PX apart so they
-	# nest exactly (no gap/mismatch at the rounded corners).
-	var bezel := Panel.new()
-	bezel.set_anchors_preset(Control.PRESET_FULL_RECT)
-	bezel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var bezel_sb := StyleBoxFlat.new()
-	bezel_sb.bg_color = Color(0.05, 0.05, 0.06, 1.0)
-	bezel_sb.set_corner_radius_all(PHONE_CORNER_RADIUS)
-	bezel_sb.set_border_width_all(2)
-	bezel_sb.border_color = Color(0.32, 0.32, 0.36, 1.0)
-	bezel_sb.shadow_size = 24
-	bezel_sb.shadow_color = Color(0, 0, 0, 0.45)
-	bezel.add_theme_stylebox_override("panel", bezel_sb)
-	phone_frame.add_child(bezel)
+	# A slim side-panel card, not a phone mockup: a rounded rect with a
+	# colored title strip (recolored/relabeled per app in
+	# _set_phone_panel_header) sitting above the content area. No back
+	# button, no close control of its own -- tapping outside (phone_backdrop)
+	# is the only way to dismiss it, and it slides in/out along X instead of
+	# just popping, see _animate_phone_panel.
+	var card := Panel.new()
+	card.set_anchors_preset(Control.PRESET_FULL_RECT)
+	card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var card_sb := StyleBoxFlat.new()
+	card_sb.bg_color = Color(0.08, 0.08, 0.1, 1.0)
+	card_sb.set_corner_radius_all(PANEL_CORNER_RADIUS)
+	card_sb.set_border_width_all(1)
+	card_sb.border_color = Color(1, 1, 1, 0.08)
+	card_sb.shadow_size = 20
+	card_sb.shadow_color = Color(0, 0, 0, 0.45)
+	card.add_theme_stylebox_override("panel", card_sb)
+	phone_frame.add_child(card)
+
+	phone_panel_header = PanelContainer.new()
+	phone_panel_header.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	phone_panel_header.offset_bottom = PANEL_HEADER_HEIGHT
+	phone_panel_header.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	phone_panel_header_sb = StyleBoxFlat.new()
+	phone_panel_header_sb.set_corner_radius_all(PANEL_CORNER_RADIUS)
+	phone_panel_header_sb.corner_radius_bottom_left = 0
+	phone_panel_header_sb.corner_radius_bottom_right = 0
+	phone_panel_header_sb.content_margin_left = 18
+	phone_panel_header_sb.content_margin_right = 18
+	phone_panel_header.add_theme_stylebox_override("panel", phone_panel_header_sb)
+	phone_frame.add_child(phone_panel_header)
+
+	var header_row := HBoxContainer.new()
+	header_row.add_theme_constant_override("separation", 10)
+	header_row.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	phone_panel_header.add_child(header_row)
+
+	phone_panel_icon_wrap = Control.new()
+	phone_panel_icon_wrap.custom_minimum_size = Vector2(22, 22)
+	phone_panel_icon_wrap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	header_row.add_child(phone_panel_icon_wrap)
+
+	phone_panel_title = Label.new()
+	phone_panel_title.add_theme_font_size_override("font_size", 17)
+	phone_panel_title.add_theme_color_override("font_color", Color(1, 1, 1))
+	header_row.add_child(phone_panel_title)
 
 	phone_screen = PanelContainer.new()
 	phone_screen.set_anchors_preset(Control.PRESET_FULL_RECT)
-	phone_screen.offset_left = PHONE_BEZEL_PX
-	phone_screen.offset_top = PHONE_BEZEL_PX
-	phone_screen.offset_right = -PHONE_BEZEL_PX
-	phone_screen.offset_bottom = -PHONE_BEZEL_PX
+	phone_screen.offset_top = PANEL_HEADER_HEIGHT
 	var screen_sb := StyleBoxFlat.new()
-	screen_sb.bg_color = Color(0.08, 0.08, 0.1, 1.0)
-	screen_sb.set_corner_radius_all(PHONE_CORNER_RADIUS - PHONE_BEZEL_PX)
+	screen_sb.bg_color = Color(0, 0, 0, 0)
 	screen_sb.content_margin_left = 0
 	screen_sb.content_margin_right = 0
 	screen_sb.content_margin_top = 0
 	screen_sb.content_margin_bottom = 0
 	phone_screen.add_theme_stylebox_override("panel", screen_sb)
 	phone_screen.clip_contents = true
+	phone_screen.theme = _build_compact_theme()
 	phone_frame.add_child(phone_screen)
-
-	var island := Panel.new()
-	island.anchor_left = 0.5
-	island.anchor_right = 0.5
-	island.anchor_top = 0.0
-	island.anchor_bottom = 0.0
-	island.offset_left = -46
-	island.offset_right = 46
-	island.offset_top = PHONE_BEZEL_PX + 10
-	island.offset_bottom = PHONE_BEZEL_PX + 34
-	island.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var island_sb := StyleBoxFlat.new()
-	island_sb.bg_color = Color(0.02, 0.02, 0.03, 1.0)
-	island_sb.set_corner_radius_all(12)
-	island.add_theme_stylebox_override("panel", island_sb)
-	phone_frame.add_child(island)
-
-	var home_indicator := Button.new()
-	home_indicator.flat = true
-	home_indicator.focus_mode = Control.FOCUS_NONE
-	home_indicator.anchor_left = 0.5
-	home_indicator.anchor_right = 0.5
-	home_indicator.anchor_top = 1.0
-	home_indicator.anchor_bottom = 1.0
-	home_indicator.offset_left = -56
-	home_indicator.offset_right = 56
-	home_indicator.offset_top = -(PHONE_BEZEL_PX + 22)
-	home_indicator.offset_bottom = -(PHONE_BEZEL_PX + 10)
-	var indicator_sb := StyleBoxFlat.new()
-	indicator_sb.bg_color = Color(0.85, 0.85, 0.88, 0.85)
-	indicator_sb.set_corner_radius_all(4)
-	home_indicator.add_theme_stylebox_override("normal", indicator_sb)
-	home_indicator.add_theme_stylebox_override("hover", indicator_sb)
-	home_indicator.add_theme_stylebox_override("pressed", indicator_sb)
-	home_indicator.add_theme_stylebox_override("focus", overlay_empty)
-	home_indicator.pressed.connect(_close_phone)
-	phone_frame.add_child(home_indicator)
-
-	# ---- home screen ----
-	phone_home_view = MarginContainer.new()
-	phone_home_view.add_theme_constant_override("margin_left", 20)
-	phone_home_view.add_theme_constant_override("margin_right", 20)
-	phone_home_view.add_theme_constant_override("margin_top", 34)
-	phone_home_view.add_theme_constant_override("margin_bottom", 20)
-	phone_screen.add_child(phone_home_view)
-
-	var home_vbox := VBoxContainer.new()
-	home_vbox.add_theme_constant_override("separation", 24)
-	phone_home_view.add_child(home_vbox)
-
-	var clock_label := Label.new()
-	clock_label.text = "9:41"
-	clock_label.add_theme_font_size_override("font_size", 34)
-	clock_label.add_theme_color_override("font_color", Color(1, 1, 1))
-	clock_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	home_vbox.add_child(clock_label)
-
-	var apps_grid := GridContainer.new()
-	apps_grid.columns = 3
-	apps_grid.add_theme_constant_override("h_separation", 18)
-	apps_grid.add_theme_constant_override("v_separation", 18)
-	home_vbox.add_child(apps_grid)
-
-	var messages_icon := _make_app_icon("Messages", Color(0.25, 0.78, 0.4, 1.0), true, _on_messages_app_pressed, "message")
-	apps_grid.add_child(messages_icon)
-	messages_app_badge_bg = messages_icon.get_meta("badge_bg")
-	messages_app_badge = messages_icon.get_meta("badge_label")
-	apps_grid.add_child(_make_app_icon("Squad", Color(0.45, 0.35, 0.85, 1.0), true, _on_squad_app_pressed, "people"))
-	apps_grid.add_child(_make_app_icon("Games", Color(0.9, 0.6, 0.15, 1.0), true, _on_games_app_pressed, "dice"))
-	apps_grid.add_child(_make_app_icon("Twitch", Color(0.58, 0.2, 0.9, 1.0), true, _on_twitch_app_pressed, "broadcast"))
-	apps_grid.add_child(_make_app_icon("Stats", Color(0.15, 0.6, 0.65, 1.0), true, _on_stats_app_pressed, "chart"))
-	apps_grid.add_child(_make_app_icon("Settings", Color(0.45, 0.47, 0.5, 1.0), true, _on_settings_app_pressed, "sliders"))
-	apps_grid.add_child(_make_app_icon("Camera", Color(0.2, 0.2, 0.23, 1.0), false, Callable(), "camera"))
 
 	# ---- messages app ----
 	phone_messages_view = MarginContainer.new()
 	phone_messages_view.add_theme_constant_override("margin_left", 16)
 	phone_messages_view.add_theme_constant_override("margin_right", 16)
-	phone_messages_view.add_theme_constant_override("margin_top", 30)
+	phone_messages_view.add_theme_constant_override("margin_top", 16)
 	phone_messages_view.add_theme_constant_override("margin_bottom", 16)
 	phone_messages_view.visible = false
 	phone_screen.add_child(phone_messages_view)
@@ -1600,27 +1640,6 @@ func _build_phone_ui(layer: CanvasLayer) -> void:
 	var msg_vbox := VBoxContainer.new()
 	msg_vbox.add_theme_constant_override("separation", 10)
 	phone_messages_view.add_child(msg_vbox)
-
-	var header := HBoxContainer.new()
-	msg_vbox.add_child(header)
-
-	var back_button := Button.new()
-	back_button.text = "‹"
-	back_button.custom_minimum_size = Vector2(48, 48)
-	back_button.add_theme_font_size_override("font_size", 30)
-	back_button.pressed.connect(_on_messages_back_pressed)
-	header.add_child(back_button)
-
-	var title := Label.new()
-	title.text = "Messages"
-	title.add_theme_font_size_override("font_size", 22)
-	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	header.add_child(title)
-
-	var header_spacer := Control.new()
-	header_spacer.custom_minimum_size = Vector2(48, 48)
-	header.add_child(header_spacer)
 
 	var log_bg := PanelContainer.new()
 	var log_sb := StyleBoxFlat.new()
@@ -1660,7 +1679,7 @@ func _build_phone_ui(layer: CanvasLayer) -> void:
 	phone_squad_view = MarginContainer.new()
 	phone_squad_view.add_theme_constant_override("margin_left", 16)
 	phone_squad_view.add_theme_constant_override("margin_right", 16)
-	phone_squad_view.add_theme_constant_override("margin_top", 30)
+	phone_squad_view.add_theme_constant_override("margin_top", 16)
 	phone_squad_view.add_theme_constant_override("margin_bottom", 16)
 	phone_squad_view.visible = false
 	phone_screen.add_child(phone_squad_view)
@@ -1669,34 +1688,13 @@ func _build_phone_ui(layer: CanvasLayer) -> void:
 	squad_vbox.add_theme_constant_override("separation", 14)
 	phone_squad_view.add_child(squad_vbox)
 
-	var squad_header := HBoxContainer.new()
-	squad_vbox.add_child(squad_header)
-
-	var squad_back_button := Button.new()
-	squad_back_button.text = "‹"
-	squad_back_button.custom_minimum_size = Vector2(48, 48)
-	squad_back_button.add_theme_font_size_override("font_size", 30)
-	squad_back_button.pressed.connect(_on_squad_back_pressed)
-	squad_header.add_child(squad_back_button)
-
-	var squad_title := Label.new()
-	squad_title.text = "Squad"
-	squad_title.add_theme_font_size_override("font_size", 22)
-	squad_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	squad_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	squad_header.add_child(squad_title)
-
-	var squad_header_spacer := Control.new()
-	squad_header_spacer.custom_minimum_size = Vector2(48, 48)
-	squad_header.add_child(squad_header_spacer)
-
 	squad_status_label = Label.new()
 	squad_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD
 	squad_status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	squad_vbox.add_child(squad_status_label)
 
 	squad_code_label = Label.new()
-	squad_code_label.add_theme_font_size_override("font_size", 42)
+	squad_code_label.add_theme_font_size_override("font_size", 26)
 	squad_code_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	squad_vbox.add_child(squad_code_label)
 
@@ -1706,7 +1704,7 @@ func _build_phone_ui(layer: CanvasLayer) -> void:
 	squad_create_button = Button.new()
 	squad_create_button.text = "Create Squad"
 	squad_create_button.pressed.connect(_on_squad_create_pressed)
-	_style_accent_button(squad_create_button, ACCENT_BLUE_BG, ACCENT_BLUE_RIM)
+	_style_accent_button(squad_create_button, ACCENT_BLUE_BG, ACCENT_BLUE_RIM, true, true)
 	squad_vbox.add_child(squad_create_button)
 
 	var squad_join_row := HBoxContainer.new()
@@ -1722,19 +1720,19 @@ func _build_phone_ui(layer: CanvasLayer) -> void:
 	squad_join_button = Button.new()
 	squad_join_button.text = "Join"
 	squad_join_button.pressed.connect(_on_squad_join_pressed)
-	_style_accent_button(squad_join_button, ACCENT_BLUE_BG, ACCENT_BLUE_RIM)
+	_style_accent_button(squad_join_button, ACCENT_BLUE_BG, ACCENT_BLUE_RIM, true, true)
 	squad_join_row.add_child(squad_join_button)
 
 	squad_start_button = Button.new()
 	squad_start_button.text = "Start Game"
 	squad_start_button.pressed.connect(_on_squad_start_pressed)
-	_style_accent_button(squad_start_button, ACCENT_GREEN_BG, ACCENT_GREEN_RIM)
+	_style_accent_button(squad_start_button, ACCENT_GREEN_BG, ACCENT_GREEN_RIM, true, true)
 	squad_vbox.add_child(squad_start_button)
 
 	squad_leave_button = Button.new()
 	squad_leave_button.text = "Leave Squad"
 	squad_leave_button.pressed.connect(_on_squad_leave_pressed)
-	_style_accent_button(squad_leave_button, ACCENT_RED_BG, ACCENT_RED_RIM)
+	_style_accent_button(squad_leave_button, ACCENT_RED_BG, ACCENT_RED_RIM, true, true)
 	squad_vbox.add_child(squad_leave_button)
 
 	# ---- games app: browse open games anyone can join (distinct from the
@@ -1743,7 +1741,7 @@ func _build_phone_ui(layer: CanvasLayer) -> void:
 	phone_games_view = MarginContainer.new()
 	phone_games_view.add_theme_constant_override("margin_left", 16)
 	phone_games_view.add_theme_constant_override("margin_right", 16)
-	phone_games_view.add_theme_constant_override("margin_top", 30)
+	phone_games_view.add_theme_constant_override("margin_top", 16)
 	phone_games_view.add_theme_constant_override("margin_bottom", 16)
 	phone_games_view.visible = false
 	phone_screen.add_child(phone_games_view)
@@ -1751,27 +1749,6 @@ func _build_phone_ui(layer: CanvasLayer) -> void:
 	var games_vbox := VBoxContainer.new()
 	games_vbox.add_theme_constant_override("separation", 14)
 	phone_games_view.add_child(games_vbox)
-
-	var games_header := HBoxContainer.new()
-	games_vbox.add_child(games_header)
-
-	var games_back_button := Button.new()
-	games_back_button.text = "‹"
-	games_back_button.custom_minimum_size = Vector2(48, 48)
-	games_back_button.add_theme_font_size_override("font_size", 30)
-	games_back_button.pressed.connect(_on_games_back_pressed)
-	games_header.add_child(games_back_button)
-
-	var games_title := Label.new()
-	games_title.text = "Games"
-	games_title.add_theme_font_size_override("font_size", 22)
-	games_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	games_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	games_header.add_child(games_title)
-
-	var games_header_spacer := Control.new()
-	games_header_spacer.custom_minimum_size = Vector2(48, 48)
-	games_header.add_child(games_header_spacer)
 
 	games_status_label = Label.new()
 	games_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD
@@ -1782,7 +1759,7 @@ func _build_phone_ui(layer: CanvasLayer) -> void:
 	games_create_button = Button.new()
 	games_create_button.text = "Create a Game"
 	games_create_button.pressed.connect(_on_games_create_pressed)
-	_style_accent_button(games_create_button, ACCENT_BLUE_BG, ACCENT_BLUE_RIM)
+	_style_accent_button(games_create_button, ACCENT_BLUE_BG, ACCENT_BLUE_RIM, true, true)
 	games_vbox.add_child(games_create_button)
 
 	games_list_box = VBoxContainer.new()
@@ -1794,7 +1771,7 @@ func _build_phone_ui(layer: CanvasLayer) -> void:
 	phone_settings_view = MarginContainer.new()
 	phone_settings_view.add_theme_constant_override("margin_left", 16)
 	phone_settings_view.add_theme_constant_override("margin_right", 16)
-	phone_settings_view.add_theme_constant_override("margin_top", 30)
+	phone_settings_view.add_theme_constant_override("margin_top", 16)
 	phone_settings_view.add_theme_constant_override("margin_bottom", 16)
 	phone_settings_view.visible = false
 	phone_screen.add_child(phone_settings_view)
@@ -1802,27 +1779,6 @@ func _build_phone_ui(layer: CanvasLayer) -> void:
 	var settings_vbox := VBoxContainer.new()
 	settings_vbox.add_theme_constant_override("separation", 18)
 	phone_settings_view.add_child(settings_vbox)
-
-	var settings_header := HBoxContainer.new()
-	settings_vbox.add_child(settings_header)
-
-	var settings_back_button := Button.new()
-	settings_back_button.text = "‹"
-	settings_back_button.custom_minimum_size = Vector2(48, 48)
-	settings_back_button.add_theme_font_size_override("font_size", 30)
-	settings_back_button.pressed.connect(_on_settings_back_pressed)
-	settings_header.add_child(settings_back_button)
-
-	var settings_title := Label.new()
-	settings_title.text = "Settings"
-	settings_title.add_theme_font_size_override("font_size", 22)
-	settings_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	settings_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	settings_header.add_child(settings_title)
-
-	var settings_header_spacer := Control.new()
-	settings_header_spacer.custom_minimum_size = Vector2(48, 48)
-	settings_header.add_child(settings_header_spacer)
 
 	var master_row := VBoxContainer.new()
 	var master_label := Label.new()
@@ -1865,7 +1821,7 @@ func _build_phone_ui(layer: CanvasLayer) -> void:
 	phone_twitch_view = MarginContainer.new()
 	phone_twitch_view.add_theme_constant_override("margin_left", 16)
 	phone_twitch_view.add_theme_constant_override("margin_right", 16)
-	phone_twitch_view.add_theme_constant_override("margin_top", 30)
+	phone_twitch_view.add_theme_constant_override("margin_top", 16)
 	phone_twitch_view.add_theme_constant_override("margin_bottom", 16)
 	phone_twitch_view.visible = false
 	phone_screen.add_child(phone_twitch_view)
@@ -1873,27 +1829,6 @@ func _build_phone_ui(layer: CanvasLayer) -> void:
 	var twitch_vbox := VBoxContainer.new()
 	twitch_vbox.add_theme_constant_override("separation", 14)
 	phone_twitch_view.add_child(twitch_vbox)
-
-	var twitch_header := HBoxContainer.new()
-	twitch_vbox.add_child(twitch_header)
-
-	var twitch_back_button := Button.new()
-	twitch_back_button.text = "‹"
-	twitch_back_button.custom_minimum_size = Vector2(48, 48)
-	twitch_back_button.add_theme_font_size_override("font_size", 30)
-	twitch_back_button.pressed.connect(_on_twitch_back_pressed)
-	twitch_header.add_child(twitch_back_button)
-
-	var twitch_title := Label.new()
-	twitch_title.text = "Twitch"
-	twitch_title.add_theme_font_size_override("font_size", 22)
-	twitch_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	twitch_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	twitch_header.add_child(twitch_title)
-
-	var twitch_header_spacer := Control.new()
-	twitch_header_spacer.custom_minimum_size = Vector2(48, 48)
-	twitch_header.add_child(twitch_header_spacer)
 
 	twitch_status_label = Label.new()
 	twitch_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD
@@ -1909,7 +1844,7 @@ func _build_phone_ui(layer: CanvasLayer) -> void:
 	phone_stats_view = MarginContainer.new()
 	phone_stats_view.add_theme_constant_override("margin_left", 16)
 	phone_stats_view.add_theme_constant_override("margin_right", 16)
-	phone_stats_view.add_theme_constant_override("margin_top", 30)
+	phone_stats_view.add_theme_constant_override("margin_top", 16)
 	phone_stats_view.add_theme_constant_override("margin_bottom", 16)
 	phone_stats_view.visible = false
 	phone_screen.add_child(phone_stats_view)
@@ -1917,27 +1852,6 @@ func _build_phone_ui(layer: CanvasLayer) -> void:
 	var stats_vbox := VBoxContainer.new()
 	stats_vbox.add_theme_constant_override("separation", 14)
 	phone_stats_view.add_child(stats_vbox)
-
-	var stats_header := HBoxContainer.new()
-	stats_vbox.add_child(stats_header)
-
-	var stats_back_button := Button.new()
-	stats_back_button.text = "‹"
-	stats_back_button.custom_minimum_size = Vector2(48, 48)
-	stats_back_button.add_theme_font_size_override("font_size", 30)
-	stats_back_button.pressed.connect(_on_stats_back_pressed)
-	stats_header.add_child(stats_back_button)
-
-	var stats_title := Label.new()
-	stats_title.text = "Stats"
-	stats_title.add_theme_font_size_override("font_size", 22)
-	stats_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	stats_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	stats_header.add_child(stats_title)
-
-	var stats_header_spacer := Control.new()
-	stats_header_spacer.custom_minimum_size = Vector2(48, 48)
-	stats_header.add_child(stats_header_spacer)
 
 	var stats_placeholder := Label.new()
 	stats_placeholder.autowrap_mode = TextServer.AUTOWRAP_WORD
@@ -1951,7 +1865,7 @@ func _build_phone_ui(layer: CanvasLayer) -> void:
 	phone_theme_picker_view = MarginContainer.new()
 	phone_theme_picker_view.add_theme_constant_override("margin_left", 16)
 	phone_theme_picker_view.add_theme_constant_override("margin_right", 16)
-	phone_theme_picker_view.add_theme_constant_override("margin_top", 30)
+	phone_theme_picker_view.add_theme_constant_override("margin_top", 16)
 	phone_theme_picker_view.add_theme_constant_override("margin_bottom", 16)
 	phone_theme_picker_view.visible = false
 	phone_screen.add_child(phone_theme_picker_view)
@@ -1960,37 +1874,16 @@ func _build_phone_ui(layer: CanvasLayer) -> void:
 	theme_picker_vbox.add_theme_constant_override("separation", 14)
 	phone_theme_picker_view.add_child(theme_picker_vbox)
 
-	var theme_picker_header := HBoxContainer.new()
-	theme_picker_vbox.add_child(theme_picker_header)
-
-	var theme_picker_back_button := Button.new()
-	theme_picker_back_button.text = "‹"
-	theme_picker_back_button.custom_minimum_size = Vector2(48, 48)
-	theme_picker_back_button.add_theme_font_size_override("font_size", 30)
-	theme_picker_back_button.pressed.connect(_on_theme_picker_back_pressed)
-	theme_picker_header.add_child(theme_picker_back_button)
-
-	var theme_picker_title := Label.new()
-	theme_picker_title.text = "Choose a Game"
-	theme_picker_title.add_theme_font_size_override("font_size", 22)
-	theme_picker_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	theme_picker_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	theme_picker_header.add_child(theme_picker_title)
-
-	var theme_picker_header_spacer := Control.new()
-	theme_picker_header_spacer.custom_minimum_size = Vector2(48, 48)
-	theme_picker_header.add_child(theme_picker_header_spacer)
-
 	var theme_picker_surprise_button := Button.new()
 	theme_picker_surprise_button.text = "🎲 Surprise Me"
 	theme_picker_surprise_button.pressed.connect(_on_theme_picked.bind(""))
-	_style_accent_button(theme_picker_surprise_button, ACCENT_GREEN_BG, ACCENT_GREEN_RIM)
+	_style_accent_button(theme_picker_surprise_button, ACCENT_GREEN_BG, ACCENT_GREEN_RIM, true, true)
 	theme_picker_vbox.add_child(theme_picker_surprise_button)
 
 	var theme_picker_custom_button := Button.new()
 	theme_picker_custom_button.text = "✏️ Make Your Own"
 	theme_picker_custom_button.pressed.connect(_on_open_custom_theme_pressed)
-	_style_accent_button(theme_picker_custom_button, ACCENT_BLUE_BG, ACCENT_BLUE_RIM)
+	_style_accent_button(theme_picker_custom_button, ACCENT_BLUE_BG, ACCENT_BLUE_RIM, true, true)
 	theme_picker_vbox.add_child(theme_picker_custom_button)
 
 	var theme_picker_scroll := ScrollContainer.new()
@@ -2007,7 +1900,7 @@ func _build_phone_ui(layer: CanvasLayer) -> void:
 	phone_custom_theme_view = MarginContainer.new()
 	phone_custom_theme_view.add_theme_constant_override("margin_left", 16)
 	phone_custom_theme_view.add_theme_constant_override("margin_right", 16)
-	phone_custom_theme_view.add_theme_constant_override("margin_top", 30)
+	phone_custom_theme_view.add_theme_constant_override("margin_top", 16)
 	phone_custom_theme_view.add_theme_constant_override("margin_bottom", 16)
 	phone_custom_theme_view.visible = false
 	phone_screen.add_child(phone_custom_theme_view)
@@ -2015,27 +1908,6 @@ func _build_phone_ui(layer: CanvasLayer) -> void:
 	var custom_theme_vbox := VBoxContainer.new()
 	custom_theme_vbox.add_theme_constant_override("separation", 14)
 	phone_custom_theme_view.add_child(custom_theme_vbox)
-
-	var custom_theme_header := HBoxContainer.new()
-	custom_theme_vbox.add_child(custom_theme_header)
-
-	var custom_theme_back_button := Button.new()
-	custom_theme_back_button.text = "‹"
-	custom_theme_back_button.custom_minimum_size = Vector2(48, 48)
-	custom_theme_back_button.add_theme_font_size_override("font_size", 30)
-	custom_theme_back_button.pressed.connect(_on_custom_theme_back_pressed)
-	custom_theme_header.add_child(custom_theme_back_button)
-
-	var custom_theme_title := Label.new()
-	custom_theme_title.text = "Make Your Own"
-	custom_theme_title.add_theme_font_size_override("font_size", 22)
-	custom_theme_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	custom_theme_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	custom_theme_header.add_child(custom_theme_title)
-
-	var custom_theme_header_spacer := Control.new()
-	custom_theme_header_spacer.custom_minimum_size = Vector2(48, 48)
-	custom_theme_header.add_child(custom_theme_header_spacer)
 
 	var custom_theme_hint := Label.new()
 	custom_theme_hint.autowrap_mode = TextServer.AUTOWRAP_WORD
@@ -2057,16 +1929,24 @@ func _build_phone_ui(layer: CanvasLayer) -> void:
 	var custom_theme_create_button := Button.new()
 	custom_theme_create_button.text = "Create Game"
 	custom_theme_create_button.pressed.connect(_on_custom_theme_create_pressed)
-	_style_accent_button(custom_theme_create_button, ACCENT_GREEN_BG, ACCENT_GREEN_RIM)
+	_style_accent_button(custom_theme_create_button, ACCENT_GREEN_BG, ACCENT_GREEN_RIM, true, true)
 	custom_theme_vbox.add_child(custom_theme_create_button)
 
-	# ---- small corner icon that opens the phone: a dark app-tile button with
-	# a plain phone-outline glyph and a "Phone" label underneath, matching the
-	# other icon-tile buttons used elsewhere in the UI. ----
+	# ---- the phone dock: a "book" toggle button (open/closed, see
+	# book_open_icon/book_closed_icon) with 5 quick-access app icons that
+	# shoot out above it when opened and drop back into it when closed --
+	# see _set_phone_dock_open. phone_dock_root's own visibility is the old
+	# "only show while in-game and the phone itself isn't open" rule; each
+	# tile's visibility inside it is driven by the open/close animation. ----
+	phone_dock_root = Control.new()
+	phone_dock_root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	phone_dock_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(phone_dock_root)
+
 	phone_button_wrap = VBoxContainer.new()
 	phone_button_wrap.add_theme_constant_override("separation", 4)
 	phone_button_wrap.alignment = BoxContainer.ALIGNMENT_CENTER
-	layer.add_child(phone_button_wrap)
+	phone_dock_root.add_child(phone_button_wrap)
 
 	phone_button = Button.new()
 	phone_button.text = ""
@@ -2079,35 +1959,79 @@ func _build_phone_ui(layer: CanvasLayer) -> void:
 	phone_button.add_theme_stylebox_override("hover", phone_btn_hover)
 	phone_button.custom_minimum_size = Vector2(64, 64)
 	phone_button.size = phone_button.custom_minimum_size
-	phone_button.pressed.connect(_on_phone_button_pressed)
+	phone_button.pressed.connect(_on_book_button_pressed)
 	phone_button_wrap.add_child(phone_button)
 
-	var phone_icon_body := Panel.new()
-	phone_icon_body.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	phone_icon_body.position = Vector2(21, 13)
-	phone_icon_body.size = Vector2(22, 38)
-	var phone_icon_sb := StyleBoxFlat.new()
-	phone_icon_sb.bg_color = Color(0, 0, 0, 0)
-	phone_icon_sb.set_border_width_all(3)
-	phone_icon_sb.border_color = Color(1, 1, 1, 0.95)
-	phone_icon_sb.set_corner_radius_all(6)
-	phone_icon_body.add_theme_stylebox_override("panel", phone_icon_sb)
-	phone_button.add_child(phone_icon_body)
+	# Open book: two outlined "pages" fanned out from a shared center spine.
+	book_open_icon = Control.new()
+	book_open_icon.set_anchors_preset(Control.PRESET_FULL_RECT)
+	book_open_icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	phone_button.add_child(book_open_icon)
 
-	var phone_icon_home := Panel.new()
-	phone_icon_home.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	phone_icon_home.position = Vector2(30, 43)
-	phone_icon_home.size = Vector2(4, 4)
-	var phone_icon_home_sb := StyleBoxFlat.new()
-	phone_icon_home_sb.bg_color = Color(1, 1, 1, 0.95)
-	phone_icon_home_sb.set_corner_radius_all(2)
-	phone_icon_home.add_theme_stylebox_override("panel", phone_icon_home_sb)
-	phone_button.add_child(phone_icon_home)
+	var page_l := Panel.new()
+	page_l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	page_l.position = Vector2(13, 20)
+	page_l.size = Vector2(18, 28)
+	page_l.pivot_offset = Vector2(18, 14)
+	page_l.rotation = deg_to_rad(-12)
+	var page_l_sb := StyleBoxFlat.new()
+	page_l_sb.bg_color = Color(0, 0, 0, 0)
+	page_l_sb.set_border_width_all(3)
+	page_l_sb.border_color = Color(1, 1, 1, 0.95)
+	page_l_sb.corner_radius_top_left = 4
+	page_l_sb.corner_radius_bottom_left = 4
+	page_l.add_theme_stylebox_override("panel", page_l_sb)
+	book_open_icon.add_child(page_l)
+
+	var page_r := Panel.new()
+	page_r.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	page_r.position = Vector2(33, 20)
+	page_r.size = Vector2(18, 28)
+	page_r.pivot_offset = Vector2(0, 14)
+	page_r.rotation = deg_to_rad(12)
+	var page_r_sb := StyleBoxFlat.new()
+	page_r_sb.bg_color = Color(0, 0, 0, 0)
+	page_r_sb.set_border_width_all(3)
+	page_r_sb.border_color = Color(1, 1, 1, 0.95)
+	page_r_sb.corner_radius_top_right = 4
+	page_r_sb.corner_radius_bottom_right = 4
+	page_r.add_theme_stylebox_override("panel", page_r_sb)
+	book_open_icon.add_child(page_r)
+
+	# Closed book: a single outlined cover with a spine line down one side.
+	book_closed_icon = Control.new()
+	book_closed_icon.set_anchors_preset(Control.PRESET_FULL_RECT)
+	book_closed_icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	book_closed_icon.visible = false
+	phone_button.add_child(book_closed_icon)
+
+	var book_cover := Panel.new()
+	book_cover.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	book_cover.position = Vector2(16, 15)
+	book_cover.size = Vector2(32, 36)
+	var book_cover_sb := StyleBoxFlat.new()
+	book_cover_sb.bg_color = Color(0, 0, 0, 0)
+	book_cover_sb.set_border_width_all(3)
+	book_cover_sb.border_color = Color(1, 1, 1, 0.95)
+	book_cover_sb.set_corner_radius_all(4)
+	book_cover.add_theme_stylebox_override("panel", book_cover_sb)
+	book_closed_icon.add_child(book_cover)
+
+	var book_spine := Panel.new()
+	book_spine.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	book_spine.position = Vector2(30, 15)
+	book_spine.size = Vector2(3, 36)
+	var book_spine_sb := StyleBoxFlat.new()
+	book_spine_sb.bg_color = Color(1, 1, 1, 0.95)
+	book_spine.add_theme_stylebox_override("panel", book_spine_sb)
+	book_closed_icon.add_child(book_spine)
 
 	var phone_tile_label := Label.new()
 	phone_tile_label.text = "Phone"
 	phone_tile_label.add_theme_font_size_override("font_size", 14)
 	phone_tile_label.add_theme_color_override("font_color", Color(0.85, 0.85, 0.85))
+	phone_tile_label.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.9))
+	phone_tile_label.add_theme_constant_override("outline_size", 4)
 	phone_tile_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	phone_button_wrap.add_child(phone_tile_label)
 
@@ -2128,6 +2052,34 @@ func _build_phone_ui(layer: CanvasLayer) -> void:
 	badge_bg.visible = false
 	phone_button.add_child(badge_bg)
 	phone_button.set_meta("badge_bg", badge_bg)
+
+	# The 5 quick-access tiles stacked above the book, top to bottom:
+	# Messages, Squad, Spectate (the Twitch app), Stats, Settings. Each opens
+	# the slide-in side panel straight to that app (see _on_quick_app_pressed
+	# / _open_phone_direct), which also recolors/relabels the panel's header
+	# from this same def -- and all 5 are positioned each frame in _process()
+	# when the dock is open and idle -- see _phone_button_wrap_dupes /
+	# _quick_tile_target_position.
+	var quick_app_defs := [
+		{"label": "Messages", "color": Color(0.25, 0.78, 0.4, 1.0), "glyph": "message", "opener": _on_messages_app_pressed},
+		{"label": "Squad", "color": Color(0.45, 0.35, 0.85, 1.0), "glyph": "people", "opener": _on_squad_app_pressed},
+		{"label": "Spectate", "color": Color(0.58, 0.2, 0.9, 1.0), "glyph": "broadcast", "opener": _on_twitch_app_pressed},
+		{"label": "Stats", "color": Color(0.15, 0.6, 0.65, 1.0), "glyph": "chart", "opener": _on_stats_app_pressed},
+		{"label": "Settings", "color": Color(0.45, 0.47, 0.5, 1.0), "glyph": "sliders", "opener": _on_settings_app_pressed},
+	]
+	for def in quick_app_defs:
+		var tile := _make_app_icon(def["label"], def["color"], true, _on_quick_app_pressed.bind(def), def["glyph"])
+		var tile_label: Label = tile.get_child(1)
+		tile_label.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.9))
+		tile_label.add_theme_constant_override("outline_size", 4)
+		if def["label"] == "Messages":
+			messages_app_badge_bg = tile.get_meta("badge_bg")
+			messages_app_badge = tile.get_meta("badge_label")
+		phone_dock_root.add_child(tile)
+		tile.size = tile.get_combined_minimum_size()
+		_phone_button_wrap_dupes.append(tile)
+	if not _phone_button_wrap_dupes.is_empty():
+		_quick_tile_size = _phone_button_wrap_dupes[0].size
 
 	_update_phone_visibility()
 
@@ -2395,6 +2347,12 @@ func _register_nametag(id: String, username: String, target: Node3D, kind: Strin
 		nametags[id]["node"].queue_free()
 	var color := NAMETAG_COLOR_NPC if kind == "npc" else (NAMETAG_COLOR_SELF if id == "__local__" else NAMETAG_COLOR_OTHER)
 	var panel := _make_nametag(username, color)
+	# Stay hidden until _update_overhead_ui (State.GAME only) places it over
+	# its target's head -- remote players can be registered the moment you
+	# join (e.g. while still on the account screen, long before game_cam is
+	# active), and a Control with no position set yet would otherwise flash
+	# at the screen's top-left corner until that first placement happens.
+	panel.visible = false
 	ui_layer.add_child(panel)
 	nametags[id] = {"node": panel, "target": target}
 
@@ -2456,8 +2414,12 @@ func _on_chat_send_pressed() -> void:
 		var body := rest.substr(sp + 1).strip_edges()
 		if body.is_empty():
 			return
+		_play_sfx("notification")
+		_append_chat_log(my_username, body, "dm", target_name)
 		net.send_chat(body, target_name)
 	else:
+		_play_sfx("notification")
+		_append_chat_log(my_username, text, "local", "")
 		net.send_chat(text)
 
 
@@ -2469,7 +2431,7 @@ func _append_chat_log(username: String, text: String, scope: String, to: String)
 	else:
 		label.text = "@%s: %s" % [username, text]
 		label.add_theme_color_override("font_color", Color(1, 1, 1))
-	label.add_theme_font_size_override("font_size", 22)
+	label.add_theme_font_size_override("font_size", 15)
 	label.autowrap_mode = TextServer.AUTOWRAP_WORD
 	chat_log_box.add_child(label)
 	chat_messages.append(label)
@@ -2486,7 +2448,7 @@ func _append_system_log(text: String) -> void:
 	var label := Label.new()
 	label.text = text
 	label.add_theme_color_override("font_color", Color(0.7, 0.7, 0.7))
-	label.add_theme_font_size_override("font_size", 20)
+	label.add_theme_font_size_override("font_size", 13)
 	label.autowrap_mode = TextServer.AUTOWRAP_WORD
 	chat_log_box.add_child(label)
 	chat_messages.append(label)
@@ -2505,8 +2467,12 @@ func _show_chat_bubble(id: String, text: String, target: Node3D, is_dm: bool = f
 
 
 func _on_net_chat_received(sender_id: String, username: String, text: String, scope: String, to: String) -> void:
-	_play_sfx("notification")
-	_append_chat_log(username, text, scope, to)
+	# Our own messages are already shown instantly (see _on_chat_send_pressed),
+	# so skip re-logging/re-dinging the server's echo of them -- just the
+	# world-space speech bubble below still needs this round trip.
+	if sender_id != client_id:
+		_play_sfx("notification")
+		_append_chat_log(username, text, scope, to)
 	var is_dm := scope == "dm"
 	var bubble_id := "__local__" if sender_id == client_id else sender_id
 	var bubble_target: Node3D = null
@@ -2523,18 +2489,62 @@ func _on_net_chat_error(message: String) -> void:
 	_append_system_log("⚠ " + message)
 
 
-func _on_phone_button_pressed() -> void:
-	if phone_open:
-		_close_phone()
-	else:
-		_open_phone()
-
-
-func _open_phone() -> void:
+func _on_book_button_pressed() -> void:
 	_play_sfx("confirm")
+	_set_phone_dock_open(not _phone_dock_open)
+
+
+# Opens/closes the book and animates the 5 quick tiles between parked-in-
+# the-book (closed) and stacked-out-above-it (open): closing drops each one
+# down into the book starting with the one nearest it; opening shoots them
+# back out starting with the one farthest away, so the motion always reads
+# as traveling to/from the book.
+func _set_phone_dock_open(open: bool) -> void:
+	_phone_dock_open = open
+	book_open_icon.visible = open
+	book_closed_icon.visible = not open
+	if _phone_dock_tween and _phone_dock_tween.is_valid():
+		_phone_dock_tween.kill()
+	var book_pos := phone_button_wrap.position
+	var count := _phone_button_wrap_dupes.size()
+	_phone_dock_tween = create_tween()
+	_phone_dock_tween.set_parallel(true)
+	for i in range(count):
+		var tile: Control = _phone_button_wrap_dupes[i]
+		tile.pivot_offset = tile.size * 0.5
+		if open:
+			tile.visible = true
+			tile.position = book_pos
+			tile.scale = Vector2(0.15, 0.15)
+			tile.modulate.a = 0.0
+			var delay: float = i * 0.05
+			var target := _quick_tile_target_position(i)
+			_phone_dock_tween.tween_property(tile, "position", target, 0.3).set_delay(delay).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+			_phone_dock_tween.tween_property(tile, "scale", Vector2.ONE, 0.3).set_delay(delay).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+			_phone_dock_tween.tween_property(tile, "modulate:a", 1.0, 0.18).set_delay(delay)
+		else:
+			var delay2: float = (count - 1 - i) * 0.04
+			_phone_dock_tween.tween_property(tile, "position", book_pos, 0.26).set_delay(delay2).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
+			_phone_dock_tween.tween_property(tile, "scale", Vector2(0.15, 0.15), 0.26).set_delay(delay2).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
+			_phone_dock_tween.tween_property(tile, "modulate:a", 0.0, 0.26).set_delay(delay2)
+			_phone_dock_tween.tween_callback(tile.set.bind("visible", false)).set_delay(delay2 + 0.26)
+
+
+func _quick_tile_target_position(i: int) -> Vector2:
+	var steps: int = _phone_button_wrap_dupes.size() - i
+	return phone_button_wrap.position - Vector2(0, (_quick_tile_size.y + 16) * steps)
+
+
+# A quick-dock tile tap: slides the side panel in pinned to the bottom-left
+# corner (see _process/_animate_phone_panel) straight to that app, recoloring
+# its header from this same def -- the dock no longer leads anywhere else.
+func _on_quick_app_pressed(def: Dictionary) -> void:
+	_open_phone_direct(def)
+
+
+func _open_phone_direct(def: Dictionary) -> void:
 	phone_open = true
 	chat_open = false
-	phone_home_view.visible = true
 	phone_messages_view.visible = false
 	phone_squad_view.visible = false
 	phone_games_view.visible = false
@@ -2543,35 +2553,62 @@ func _open_phone() -> void:
 	phone_stats_view.visible = false
 	phone_theme_picker_view.visible = false
 	phone_custom_theme_view.visible = false
+	_set_phone_panel_header(def["label"], def["color"], def["glyph"])
+	def["opener"].call()
 	_update_phone_visibility()
+	_animate_phone_panel(true)
+
+
+func _set_phone_panel_header(label_text: String, color: Color, glyph: String) -> void:
+	phone_panel_header_sb.bg_color = color
+	phone_panel_title.text = label_text
+	for child in phone_panel_icon_wrap.get_children():
+		child.queue_free()
+	if glyph != "":
+		var icon := _build_app_glyph(glyph, true)
+		icon.scale = Vector2(22.0 / 72.0, 22.0 / 72.0)
+		phone_panel_icon_wrap.add_child(icon)
+
+
+# Slides the side panel along X via _phone_panel_open_amount (read in
+# _process), instead of just popping .visible, so it reads as sliding in/out
+# of the screen edge rather than appearing/vanishing in place.
+func _animate_phone_panel(opening: bool) -> void:
+	if _phone_panel_tween and _phone_panel_tween.is_valid():
+		_phone_panel_tween.kill()
+	_phone_panel_tween = create_tween()
+	if opening:
+		phone_frame.visible = true
+		_phone_panel_open_amount = 0.0
+		_phone_panel_tween.tween_property(self, "_phone_panel_open_amount", 1.0, 0.28).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	else:
+		_phone_panel_tween.tween_property(self, "_phone_panel_open_amount", 0.0, 0.22).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
+		_phone_panel_tween.tween_callback(func(): phone_frame.visible = false)
 
 
 func _close_phone() -> void:
 	_play_sfx("confirm")
 	phone_open = false
 	chat_open = false
+	_animate_phone_panel(false)
 	_update_phone_visibility()
 
 
 func _on_messages_app_pressed() -> void:
 	chat_open = true
 	chat_unread = 0
-	phone_home_view.visible = false
 	phone_messages_view.visible = true
 	chat_edit.grab_focus()
 	_update_phone_visibility()
 
 
-func _on_messages_back_pressed() -> void:
-	chat_open = false
-	phone_home_view.visible = true
-	phone_messages_view.visible = false
-	_update_phone_visibility()
-
-
 func _update_phone_visibility() -> void:
-	phone_overlay.visible = state == State.GAME and phone_open
-	phone_button_wrap.visible = state == State.GAME and not phone_open
+	if state != State.GAME:
+		phone_frame.visible = false
+		_phone_panel_open_amount = 0.0
+	phone_backdrop.visible = state == State.GAME and phone_open
+	phone_dock_root.visible = state == State.GAME
+	joystick.set_enabled(not phone_open)
 	var badge_bg: PanelContainer = phone_button.get_meta("badge_bg")
 	badge_bg.visible = chat_unread > 0
 	if chat_unread > 0:
@@ -2809,7 +2846,8 @@ func _enter_game(profile: Dictionary) -> void:
 
 	_snap_game_cam()
 
-	_register_nametag("__local__", profile.get("username", ""), player)
+	my_username = profile.get("username", "")
+	_register_nametag("__local__", my_username, player)
 
 	_set_state(State.GAME)
 	_join_world_if_needed()
@@ -2913,29 +2951,17 @@ func _on_net_group_error(message: String) -> void:
 
 
 func _on_squad_app_pressed() -> void:
-	phone_home_view.visible = false
 	phone_messages_view.visible = false
 	phone_games_view.visible = false
 	phone_squad_view.visible = true
 	_update_squad_view()
 
 
-func _on_squad_back_pressed() -> void:
-	phone_squad_view.visible = false
-	phone_home_view.visible = true
-
-
 func _on_games_app_pressed() -> void:
-	phone_home_view.visible = false
 	phone_messages_view.visible = false
 	phone_squad_view.visible = false
 	phone_games_view.visible = true
 	net.list_games()
-
-
-func _on_games_back_pressed() -> void:
-	phone_games_view.visible = false
-	phone_home_view.visible = true
 
 
 func _on_games_create_pressed() -> void:
@@ -2956,13 +2982,7 @@ func _close_theme_picker() -> void:
 	phone_theme_picker_view.visible = false
 	if _pending_theme_return_view:
 		_pending_theme_return_view.visible = true
-	else:
-		phone_home_view.visible = true
 	_pending_theme_return_view = null
-
-
-func _on_theme_picker_back_pressed() -> void:
-	_close_theme_picker()
 
 
 func _on_theme_picked(theme: String) -> void:
@@ -2975,11 +2995,6 @@ func _on_open_custom_theme_pressed() -> void:
 	custom_theme_word_edit.text = ""
 	custom_theme_template_option.selected = 0
 	phone_custom_theme_view.visible = true
-
-
-func _on_custom_theme_back_pressed() -> void:
-	phone_custom_theme_view.visible = false
-	phone_theme_picker_view.visible = true
 
 
 func _on_custom_theme_create_pressed() -> void:
@@ -3001,7 +3016,7 @@ func _on_net_theme_list(themes: Array) -> void:
 		var btn := Button.new()
 		btn.text = str(theme_title)
 		btn.pressed.connect(_on_theme_picked.bind(str(theme_title)))
-		_style_accent_button(btn, ACCENT_BLUE_BG, ACCENT_BLUE_RIM)
+		_style_accent_button(btn, ACCENT_BLUE_BG, ACCENT_BLUE_RIM, true, true)
 		theme_picker_list_box.add_child(btn)
 
 
@@ -3029,7 +3044,7 @@ func _on_net_game_list(games: Array) -> void:
 		join_button.text = "Join"
 		var room_id: String = g.get("room_id", "")
 		join_button.pressed.connect(_on_games_join_pressed.bind(room_id))
-		_style_accent_button(join_button, ACCENT_GREEN_BG, ACCENT_GREEN_RIM)
+		_style_accent_button(join_button, ACCENT_GREEN_BG, ACCENT_GREEN_RIM, true, true)
 		row.add_child(join_button)
 		games_list_box.add_child(row)
 
@@ -3040,14 +3055,10 @@ func _on_net_public_game_error(message: String) -> void:
 
 
 func _on_twitch_app_pressed() -> void:
-	phone_home_view.visible = false
 	phone_twitch_view.visible = true
 	net.list_watchable()
 
 
-func _on_twitch_back_pressed() -> void:
-	phone_twitch_view.visible = false
-	phone_home_view.visible = true
 
 
 func _on_twitch_watch_pressed(room_id: String) -> void:
@@ -3075,7 +3086,7 @@ func _on_net_watchable_list(games: Array) -> void:
 		watch_button.text = "Watch"
 		var room_id: String = g.get("room_id", "")
 		watch_button.pressed.connect(_on_twitch_watch_pressed.bind(room_id))
-		_style_accent_button(watch_button, ACCENT_BLUE_BG, ACCENT_BLUE_RIM)
+		_style_accent_button(watch_button, ACCENT_BLUE_BG, ACCENT_BLUE_RIM, true, true)
 		row.add_child(watch_button)
 		twitch_list_box.add_child(row)
 

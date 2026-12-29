@@ -17,6 +17,15 @@ func get_axis() -> Vector2:
 	return _knob_pos / BASE_RADIUS
 
 
+# Used to turn the joystick off while the phone is open (and back on once
+# it's closed), rather than just leaving it visually covered -- fully drops
+# its own input handling instead of merely being drawn over.
+func set_enabled(enabled: bool) -> void:
+	mouse_filter = Control.MOUSE_FILTER_STOP if enabled else Control.MOUSE_FILTER_IGNORE
+	if not enabled:
+		_stop()
+
+
 func _draw() -> void:
 	if not _active:
 		return
