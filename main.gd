@@ -79,6 +79,11 @@ var nametags := {}
 # repeats one -- unlike player usernames, these are never checked against the
 # server, since NPCs aren't accounts.
 var _npc_names_used := {}
+# AI bot client_id -> its seated NPC-style Node3D inside room_instance (see
+# _sync_room_bot_npcs). Freed implicitly when room_instance itself is freed
+# (they're children of it); this dict just tracks which bots already have
+# one spawned, and lets _leave_room clean up their nametags.
+var room_bot_npcs := {}
 var chat_bubbles := {}
 var chat_messages: Array = []
 var chat_open := false
@@ -786,6 +791,25 @@ func _generate_npc_name() -> String:
 	return fallback
 
 
+# Builds a plain, unattached Node3D running CharacterInstanceScript with a
+# random outfit/skin/hair/clothing color, same as a real player gets at
+# account creation -- shared by _spawn_npcs (decorative, standing) and
+# _spawn_room_bot (an AI bot's seat, see below).
+func _new_random_character_instance(gender: String) -> Node3D:
+	var outfit_names: Array = OUTFIT_NAMES[gender]
+	var skin_keys: Array = CharacterInstanceScript.SKIN_TONES.keys()
+	var hair_keys: Array = CharacterInstanceScript.HAIR_COLORS.keys()
+	var clothing_keys: Array = CharacterInstanceScript.CLOTHING_COLORS.keys()
+	var char_inst := Node3D.new()
+	char_inst.set_script(CharacterInstanceScript)
+	char_inst.gender = gender
+	char_inst.outfit_name = outfit_names[rng.randi_range(0, outfit_names.size() - 1)]
+	char_inst.skin_tone_name = skin_keys[rng.randi_range(0, skin_keys.size() - 1)]
+	char_inst.hair_color_name = hair_keys[rng.randi_range(0, hair_keys.size() - 1)]
+	char_inst.clothing_color_name = clothing_keys[rng.randi_range(0, clothing_keys.size() - 1)]
+	return char_inst
+
+
 # Spawns one NPC -- a plain visual stand-in, not a networked player or a
 # CharacterBody3D, since it never moves or syncs state -- per NPCSpawnerScript
 # found under `root`, with a random outfit/skin/hair/clothing color like a
@@ -798,19 +822,8 @@ func _spawn_npcs(root: Node) -> void:
 		if npc_gender != "male" and npc_gender != "female":
 			npc_gender = "male" if rng.randi_range(0, 1) == 0 else "female"
 
-		var outfit_names: Array = OUTFIT_NAMES[npc_gender]
-		var skin_keys: Array = CharacterInstanceScript.SKIN_TONES.keys()
-		var hair_keys: Array = CharacterInstanceScript.HAIR_COLORS.keys()
-		var clothing_keys: Array = CharacterInstanceScript.CLOTHING_COLORS.keys()
-
 		var npc_root := Node3D.new()
-		var char_inst := Node3D.new()
-		char_inst.set_script(CharacterInstanceScript)
-		char_inst.gender = npc_gender
-		char_inst.outfit_name = outfit_names[rng.randi_range(0, outfit_names.size() - 1)]
-		char_inst.skin_tone_name = skin_keys[rng.randi_range(0, skin_keys.size() - 1)]
-		char_inst.hair_color_name = hair_keys[rng.randi_range(0, hair_keys.size() - 1)]
-		char_inst.clothing_color_name = clothing_keys[rng.randi_range(0, clothing_keys.size() - 1)]
+		var char_inst := _new_random_character_instance(npc_gender)
 		npc_root.add_child(char_inst)
 
 		add_child(npc_root)
@@ -821,6 +834,51 @@ func _spawn_npcs(root: Node) -> void:
 		var npc_id := "npc_%d" % i
 		var npc_display_name: String = spawner.npc_name if spawner.npc_name != "" else _generate_npc_name()
 		_register_nametag(npc_id, npc_display_name, npc_root, "npc")
+
+
+# Visual-only seated stand-ins for AI bots filling empty seats in a room's
+# minigame (see backend/server.js's fillRoomWithBots) -- same technique as
+# _spawn_npcs (a plain Node3D + CharacterInstanceScript, never a networked
+# CharacterBody3D), just seated at a chair instead of standing, and given
+# the same gray "npc" nametag as a decorative NPC.
+func _spawn_room_bot(bot_id: String, username: String, chair: Node3D) -> void:
+	if room_instance == null or room_bot_npcs.has(bot_id):
+		return
+	var bot_gender := "male" if rng.randi_range(0, 1) == 0 else "female"
+	var npc_root := Node3D.new()
+	var char_inst := _new_random_character_instance(bot_gender)
+	npc_root.add_child(char_inst)
+	room_instance.add_child(npc_root)
+
+	var seat := _estimate_seat(chair)
+	var hip_drop: float = char_inst.sit_hip_drop()
+	npc_root.global_position = Vector3(seat["position"].x, seat["position"].y - hip_drop, seat["position"].z)
+	npc_root.global_rotation.y = seat["yaw"]
+	char_inst.sit_pose()
+
+	room_bot_npcs[bot_id] = npc_root
+	_register_nametag(bot_id, username, npc_root, "npc")
+
+
+# Seats any bot in `members` (the room_joined / room_member_joined roster)
+# that doesn't have an NPC yet -- a bot's seat index is just its position in
+# that array, the same scheme _room_member_index uses for the local player's
+# own seat, so every client agrees on which chair each bot takes.
+func _sync_room_bot_npcs(members: Array) -> void:
+	if room_instance == null:
+		return
+	var room_chairs := _collect_sittable_under(room_instance)
+	if room_chairs.is_empty():
+		return
+	for i in range(members.size()):
+		var m: Dictionary = members[i]
+		if not m.get("is_bot", false):
+			continue
+		var bot_id: String = m.get("client_id", "")
+		if bot_id == "" or room_bot_npcs.has(bot_id):
+			continue
+		var chair: Node3D = room_chairs[i % room_chairs.size()]
+		_spawn_room_bot(bot_id, m.get("username", "?"), chair)
 
 
 # ---------- sitting on chairs ----------
@@ -2480,6 +2538,8 @@ func _on_net_chat_received(sender_id: String, username: String, text: String, sc
 		bubble_target = player
 	elif remote_players.has(sender_id):
 		bubble_target = remote_players[sender_id]
+	elif room_bot_npcs.has(sender_id):
+		bubble_target = room_bot_npcs[sender_id]
 	if bubble_target:
 		_show_chat_bubble(bubble_id, text, bubble_target, is_dm)
 
@@ -3450,6 +3510,7 @@ func _on_net_room_joined(room_id: String, members: Array, duration_sec: float, o
 	room_vote_button.text = "Start Now"
 	room_panel.visible = true
 	_append_system_log("Teleported to a waiting room with %d player(s)." % members.size())
+	_sync_room_bot_npcs(members)
 
 
 # A public game (see the phone's Games app) can pick up new members after you
@@ -3459,12 +3520,20 @@ func _on_net_room_joined(room_id: String, members: Array, duration_sec: float, o
 func _on_net_room_member_joined(room_id: String, members: Array) -> void:
 	if current_room == null or current_room["room_id"] != room_id:
 		return
+	var old_count: int = current_room["members"].size()
 	current_room["members"] = members
 	var names: Array = []
 	for m in members:
 		names.append("@%s" % m.get("username", "?"))
 	room_members_label.text = "With: %s" % ", ".join(names)
-	_append_system_log("%s joined the waiting room." % names[-1] if not names.is_empty() else "Someone joined the waiting room.")
+	var added := members.size() - old_count
+	if added > 1:
+		_append_system_log("The room filled up with %d more player(s)." % added)
+	elif not names.is_empty():
+		_append_system_log("%s joined the waiting room." % names[-1])
+	else:
+		_append_system_log("Someone joined the waiting room.")
+	_sync_room_bot_npcs(members)
 
 
 func _on_room_vote_pressed() -> void:
@@ -3799,6 +3868,11 @@ func _leave_room() -> void:
 	game_phase = ""
 	game_is_spectator = false
 	game_panel.visible = false
+	for bot_id in room_bot_npcs.keys():
+		if nametags.has(bot_id):
+			nametags[bot_id]["node"].queue_free()
+			nametags.erase(bot_id)
+	room_bot_npcs.clear()
 	if room_instance:
 		room_instance.queue_free()
 		room_instance = null
