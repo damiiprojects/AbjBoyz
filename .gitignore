@@ -1,3 +1,7 @@
 # Godot 4+ specific ignores
 .godot/
 /android/
+
+# Python (inference_server)
+__pycache__/
+*.pyc

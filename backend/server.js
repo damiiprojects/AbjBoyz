@@ -187,7 +187,10 @@ async function handleJoin(ws, msg) {
 
   const roster = [];
   for (const [otherWs, info] of world.entries()) {
-    if (otherWs === ws) continue;
+    // Bots only ever exist inside a room's own members/game state -- they
+    // have no real position in the open world, so never offer one to a
+    // newly-joining client as a remote player to spawn.
+    if (otherWs === ws || info.isBot) continue;
     roster.push({ client_id: info.client_id, profile: info.profile, ...info.state });
   }
   send(ws, { type: "roster", players: roster, spawn });
@@ -250,6 +253,15 @@ function handleChat(ws, msg) {
     };
     send(targetWs, payload);
     send(ws, payload);
+
+    const targetInfo = world.get(targetWs);
+    const dmRoom = targetInfo && targetInfo.roomId ? rooms.get(targetInfo.roomId) : (info.roomId ? rooms.get(info.roomId) : null);
+    if (dmRoom) {
+      pushRoomChatHistory(dmRoom, info.profile.username, text);
+      if (!info.isBot && targetInfo && targetInfo.isBot) {
+        maybeTriggerBotChat(dmRoom, targetInfo.profile.username, info.profile.username);
+      }
+    }
     return;
   }
 
@@ -266,6 +278,14 @@ function handleChat(ws, msg) {
         username: info.profile.username,
         text,
       });
+    }
+  }
+
+  if (info.roomId) {
+    const room = rooms.get(info.roomId);
+    if (room) {
+      pushRoomChatHistory(room, info.profile.username, text);
+      if (!info.isBot) maybeTriggerBotChat(room, null);
     }
   }
 }
@@ -416,6 +436,234 @@ function imposterCountFor(n) {
   return Math.min(Math.max(1, scaled), Math.max(1, n - 2));
 }
 
+// ---------- AI bots: fill empty seats so a game never feels dead ----------
+//
+// Every game targets TARGET_SEATS total members; whatever real players
+// don't fill, bots take -- added the moment the room actually starts (see
+// fillRoomWithBots, called from startRoom), not at lobby creation, so the
+// waiting room still only ever shows real joiners while it waits.
+//
+// A bot is a client_id/profile/state entry in `world` exactly like a real
+// connection, just keyed by a fake "ws" whose send() silently no-ops --
+// every existing room/game/chat function (usernameFor, initGame, vote
+// tallying, handleChat's broadcast loop...) already works purely off
+// `world` + `room.members`, so a bot needs no special-casing there to be
+// treated as a normal member. The one place that DOES need a bot-specific
+// skip is handleJoin's roster snapshot (a bot has no real position in the
+// open world, so it must never be offered to a real client as a remote
+// player to spawn).
+const TARGET_SEATS = 8;
+
+// The Host chat model's inference server (see inference_server/README.md) --
+// set HOST_AI_URL to its deployed /chat endpoint. Left unset, bots simply
+// never speak (everything else -- seat-filling, voting -- still works).
+const HOST_AI_URL = process.env.HOST_AI_URL || "";
+const HOST_AI_TIMEOUT_MS = 12000;
+
+const BOT_USERNAME_POOL = [
+  "Tobi", "Chiamaka", "Kenechukwu", "Ngozi", "Dapo", "Amarachi", "Seyi",
+  "Chidinma", "Yemi", "Ifeoma", "Kelechi", "Zainab", "Emeka", "Funke",
+  "Tunde", "Adaeze", "Bisola", "Obinna", "Rotimi", "Chinelo", "Segun",
+  "Nneka", "Wale", "Temi", "Uche", "Bolanle", "Chibuzor", "Aisha",
+];
+
+function pickBotUsername() {
+  const taken = new Set([...world.values()].map((info) => info.profile.username.toLowerCase()));
+  const pool = shuffleInPlace([...BOT_USERNAME_POOL]);
+  for (const name of pool) {
+    if (!taken.has(name.toLowerCase())) return name;
+  }
+  return "Guest" + Math.floor(Math.random() * 9000 + 1000);
+}
+
+function createBotMember(origin) {
+  const client_id = "bot_" + randomId();
+  const username = pickBotUsername();
+  const fakeWs = { readyState: 1, OPEN: 1, isBot: true, send: () => {} };
+  world.set(fakeWs, {
+    client_id,
+    profile: { client_id, username },
+    state: { x: origin.x, y: origin.y, z: origin.z, ry: 0, anim: "Idle" },
+    pendingInvite: null,
+    roomId: null,
+    groupId: null,
+    isBot: true,
+  });
+  return fakeWs;
+}
+
+function botMembersOf(room) {
+  return [...room.members]
+    .map((ws) => ({ ws, info: world.get(ws) }))
+    .filter((m) => m.info && m.info.isBot);
+}
+
+// Pads room.members up to TARGET_SEATS with bots, then tells everyone
+// already there via the same room_member_joined broadcast a late human
+// joiner gets (see handleJoinGame) -- that only updates the roster
+// label/list, it never re-seats anyone already seated.
+function fillRoomWithBots(room) {
+  const needed = TARGET_SEATS - room.members.size;
+  if (needed <= 0) return;
+  for (let i = 0; i < needed; i++) {
+    const botWs = createBotMember(room.origin);
+    const info = world.get(botWs);
+    info.roomId = room.id;
+    room.members.add(botWs);
+  }
+  const memberList = [...room.members].map((ws) => {
+    const info = world.get(ws);
+    return { client_id: info.client_id, username: info.profile.username, is_bot: !!info.isBot };
+  });
+  broadcastRoom(room, { type: "room_member_joined", room_id: room.id, members: memberList });
+}
+
+async function askHostAI(history, hostName, playerClass) {
+  if (!HOST_AI_URL) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), HOST_AI_TIMEOUT_MS);
+  try {
+    const res = await fetch(HOST_AI_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ history, host_name: hostName, player_class: playerClass || "" }),
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const reply = typeof data.reply === "string" ? data.reply.trim() : "";
+    return reply || null;
+  } catch (e) {
+    console.error("Host AI call failed:", e.message || e);
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// The bot's secret identity for the game currently running in `room`, if
+// any ("Nepo Baby", "Not a Nepo Baby", ...) -- given to the AI as context
+// for both in-character banter and vote decisions. Empty before roles are
+// assigned (e.g. during identity select itself).
+function botPlayerClass(room, bot) {
+  const role = room.game && room.game.roles ? room.game.roles.get(bot.info.client_id) : null;
+  return role ? role.name : "";
+}
+
+const BOT_CHAT_HISTORY_MAX = 10;
+const BOT_REPLY_CHANCE = 0.65;
+
+function pushRoomChatHistory(room, speaker, text) {
+  if (!room.chatHistory) room.chatHistory = [];
+  room.chatHistory.push({ speaker, text });
+  while (room.chatHistory.length > BOT_CHAT_HISTORY_MAX) room.chatHistory.shift();
+}
+
+// Called right after a real player's chat message has already been
+// broadcast/sent -- never for a bot's own message, so bots can't cascade
+// into replying to each other. toBotUsername is set when the message was a
+// direct /w to that bot (it always replies, privately back to
+// replyToUsername); otherwise it's room-wide banter, which each bot only
+// sometimes jumps into (and replies to with a normal local broadcast).
+function maybeTriggerBotChat(room, toBotUsername, replyToUsername) {
+  if (!room || !room.game || room.game.phase === "ended") return;
+  const bots = botMembersOf(room).filter((b) => room.game.alive.has(b.info.client_id));
+  if (bots.length === 0) return;
+
+  let responders;
+  if (toBotUsername) {
+    const target = bots.find((b) => b.info.profile.username.toLowerCase() === toBotUsername.toLowerCase());
+    responders = target ? [target] : [];
+  } else {
+    responders = bots.filter(() => Math.random() < BOT_REPLY_CHANCE / bots.length);
+  }
+
+  for (const bot of responders) {
+    const delay = 1200 + Math.random() * 3000;
+    setTimeout(async () => {
+      if (!rooms.has(room.id) || !room.members.has(bot.ws)) return;
+      if (room.game && room.game.phase === "ended") return;
+      const reply = await askHostAI(room.chatHistory || [], bot.info.profile.username, botPlayerClass(room, bot));
+      if (!reply) return;
+      if (!rooms.has(room.id) || !room.members.has(bot.ws)) return;
+      handleChat(bot.ws, toBotUsername ? { text: reply, to: replyToUsername } : { text: reply });
+    }, delay);
+  }
+}
+
+// Asks the AI who it suspects, by appending one more line to the room's
+// chat history (the model has no separate "voting mode" -- it always just
+// continues the conversation) and matching its free-text reply against the
+// candidates' usernames. Falls back to a random eligible target only if
+// the AI is unreachable or its reply doesn't clearly name any candidate --
+// a safety net so a round can never hang or crash, not the normal path.
+async function decideBotVoteTarget(room, bot, targetIds) {
+  const candidateUsernames = targetIds.map((id) => usernameFor(room, id));
+  const askHistory = [
+    ...(room.chatHistory || []),
+    { speaker: "Host", text: `Quick -- who do you suspect: ${candidateUsernames.join(", ")}?` },
+  ];
+  const reply = await askHostAI(askHistory, bot.info.profile.username, botPlayerClass(room, bot));
+  if (reply) {
+    const lower = reply.toLowerCase();
+    const idx = candidateUsernames.findIndex((name) => lower.includes(name.toLowerCase()));
+    if (idx !== -1) return targetIds[idx];
+  }
+  return targetIds[Math.floor(Math.random() * targetIds.length)];
+}
+
+function scheduleBotIdentityChoices(room) {
+  for (const bot of botMembersOf(room)) {
+    const delay = 1000 + Math.random() * Math.max(1000, IDENTITY_SELECT_DURATION * 1000 - 3000);
+    setTimeout(() => {
+      if (!rooms.has(room.id) || !room.pendingTheme) return;
+      const choice = Math.random() < 0.3 ? "minority" : "majority";
+      handleChooseIdentity(bot.ws, { room_id: room.id, choice });
+    }, delay);
+  }
+}
+
+function scheduleBotVotes(room) {
+  const g = room.game;
+  for (const bot of botMembersOf(room).filter((b) => g.alive.has(b.info.client_id))) {
+    const delay = 3000 + Math.random() * Math.max(1000, VOTING_DURATION * 1000 - 6000);
+    setTimeout(async () => {
+      if (!rooms.has(room.id) || g.phase !== "voting" || !g.alive.has(bot.info.client_id)) return;
+      const targets = [...g.alive].filter((id) => id !== bot.info.client_id);
+      if (targets.length === 0) return;
+      const target = await decideBotVoteTarget(room, bot, targets);
+      if (!rooms.has(room.id) || g.phase !== "voting" || !g.alive.has(bot.info.client_id)) return;
+      handleCastVote(bot.ws, { target_client_id: target });
+    }, delay);
+  }
+}
+
+function scheduleBotTiebreakVotes(room) {
+  const g = room.game;
+  for (const bot of botMembersOf(room).filter((b) => g.alive.has(b.info.client_id))) {
+    const delay = 2000 + Math.random() * Math.max(1000, TIEBREAK_VOTE_DURATION * 1000 - 4000);
+    setTimeout(async () => {
+      if (!rooms.has(room.id) || g.phase !== "tiebreak_voting" || !g.alive.has(bot.info.client_id)) return;
+      const pool = g.tiebreakCandidates.filter((id) => id !== bot.info.client_id);
+      const targets = pool.length > 0 ? pool : g.tiebreakCandidates;
+      const target = await decideBotVoteTarget(room, bot, targets);
+      if (!rooms.has(room.id) || g.phase !== "tiebreak_voting" || !g.alive.has(bot.info.client_id)) return;
+      handleCastVote(bot.ws, { target_client_id: target });
+    }, delay);
+  }
+}
+
+function scheduleBotContinuationVotes(room) {
+  const g = room.game;
+  for (const bot of botMembersOf(room).filter((b) => g.alive.has(b.info.client_id))) {
+    const delay = 1500 + Math.random() * Math.max(1000, CONTINUATION_VOTE_DURATION * 1000 - 3000);
+    setTimeout(() => {
+      if (!rooms.has(room.id) || g.phase !== "continuation_vote" || !g.alive.has(bot.info.client_id)) return;
+      handleContinuationVote(bot.ws, { yes: Math.random() < 0.7 });
+    }, delay);
+  }
+}
+
 // Players pick their own identity before this runs (see beginIdentitySelect /
 // handleChooseIdentity) instead of the server assigning it at random;
 // `identityChoices` is the client_id -> "majority"|"minority" map that
@@ -498,6 +746,7 @@ function beginIdentitySelect(room) {
     ends_at: endsAt,
   });
   room.identityTimer = setTimeout(() => resolveIdentitySelect(room.id), IDENTITY_SELECT_DURATION * 1000);
+  scheduleBotIdentityChoices(room);
 }
 
 function handleChooseIdentity(ws, msg) {
@@ -584,6 +833,7 @@ function beginVoting(room) {
   const votingEndsAt = Date.now() + VOTING_DURATION * 1000;
   broadcastRoom(room, { type: "voting_start", room_id: room.id, round: g.round, voting_ends_at: votingEndsAt });
   g.phaseTimer = setTimeout(() => resolveVoting(room), VOTING_DURATION * 1000);
+  scheduleBotVotes(room);
 }
 
 function resolveVoting(room) {
@@ -631,6 +881,7 @@ function beginTiebreakVoting(room) {
   const votingEndsAt = Date.now() + TIEBREAK_VOTE_DURATION * 1000;
   broadcastRoom(room, { type: "tiebreak_voting_start", room_id: room.id, round: g.round, voting_ends_at: votingEndsAt });
   g.phaseTimer = setTimeout(() => resolveTiebreakVoting(room), TIEBREAK_VOTE_DURATION * 1000);
+  scheduleBotTiebreakVotes(room);
 }
 
 function resolveTiebreakVoting(room) {
@@ -701,6 +952,7 @@ function beginContinuationVote(room) {
   const endsAt = Date.now() + CONTINUATION_VOTE_DURATION * 1000;
   broadcastRoom(room, { type: "continuation_vote_start", room_id: room.id, after_round: g.round, ends_at: endsAt });
   g.phaseTimer = setTimeout(() => resolveContinuationVote(room), CONTINUATION_VOTE_DURATION * 1000);
+  scheduleBotContinuationVotes(room);
 }
 
 function resolveContinuationVote(room) {
@@ -820,7 +1072,7 @@ function tryStartInviteRound() {
   let offset = 0;
   while (eligible.length - offset >= 2) {
     const remaining = eligible.length - offset;
-    const poolSize = Math.min(7, remaining);
+    const poolSize = Math.min(TARGET_SEATS, remaining);
     const count = 2 + Math.floor(Math.random() * (poolSize - 1));
     startInviteRound(eligible.slice(offset, offset + count));
     offset += count;
@@ -884,12 +1136,13 @@ function createRoom(memberWs, opts = {}) {
     theme: themeObj ? themeObj.title : null,
     origin,
     startsAt,
+    chatHistory: [],
   };
 
   const memberList = memberWs.map((ws) => {
     const info = world.get(ws);
     info.roomId = roomId;
-    return { client_id: info.client_id, username: info.profile.username };
+    return { client_id: info.client_id, username: info.profile.username, is_bot: !!info.isBot };
   });
 
   room.timer = setTimeout(() => startRoom(roomId), ROOM_DURATION * 1000);
@@ -920,9 +1173,9 @@ function handleVoteSkip(ws, msg) {
 function startRoom(roomId) {
   const room = rooms.get(roomId);
   if (!room || room.started) return;
-  if (room.members.size < 2) {
-    // A public game (see the Games phone app) that nobody else joined in
-    // time -- dissolve it instead of starting a one-player game.
+  if (room.members.size < 1) {
+    // Everyone left before the room ever started -- dissolve it instead of
+    // starting an all-bot game nobody's there to play.
     broadcastRoom(room, { type: "room_closed", room_id: roomId, reason: "Not enough players joined." });
     for (const ws of room.members) {
       const info = world.get(ws);
@@ -932,6 +1185,8 @@ function startRoom(roomId) {
     if (room.public) broadcastGameList();
     return;
   }
+  // Whatever real players didn't fill, AI bots do -- see fillRoomWithBots.
+  fillRoomWithBots(room);
   room.started = true;
   broadcastRoom(room, { type: "room_started", room_id: roomId });
   beginIdentitySelect(room);
@@ -945,7 +1200,9 @@ function closeRoom(roomId) {
   rooms.delete(roomId);
   for (const ws of room.members) {
     const info = world.get(ws);
-    if (info) info.roomId = null;
+    if (!info) continue;
+    if (info.isBot) world.delete(ws);
+    else info.roomId = null;
   }
   for (const ws of room.spectators) {
     const info = world.get(ws);
@@ -1073,7 +1330,7 @@ function handleStartGroupGame(ws, msg) {
 // room anyone free can see listed in the Games phone app and hop into before
 // it fills up or starts, same as "browse games created by other players".
 
-const PUBLIC_GAME_MAX = 7;
+const PUBLIC_GAME_MAX = TARGET_SEATS;
 
 function publicGameList() {
   const list = [];
@@ -1131,7 +1388,7 @@ function handleJoinGame(ws, msg) {
   info.roomId = room.id;
   const memberList = [...room.members].map((memberWs) => {
     const memberInfo = world.get(memberWs);
-    return { client_id: memberInfo.client_id, username: memberInfo.profile.username };
+    return { client_id: memberInfo.client_id, username: memberInfo.profile.username, is_bot: !!memberInfo.isBot };
   });
   const remainingSec = Math.max(0, (room.startsAt - Date.now()) / 1000);
   send(ws, { type: "room_joined", room_id: room.id, members: memberList, duration_sec: remainingSec, origin: room.origin });
@@ -1249,7 +1506,7 @@ async function handleLeave(ws) {
       room.members.delete(ws);
       room.spectators.delete(ws);
       if (room.identityChoices) room.identityChoices.delete(info.client_id);
-      if (room.members.size < 2 && !room.started) {
+      if (room.members.size < 1 && !room.started) {
         clearTimeout(room.timer);
         broadcastRoom(room, { type: "room_closed", room_id: info.roomId, reason: "Not enough players left." });
         for (const memberWs of room.members) {
@@ -1360,4 +1617,11 @@ wss.on("connection", (ws) => {
 httpServer.listen(PORT, () => {
   console.log(`AbjBoyz relay server listening on ${PORT}`);
   scheduleNextInviteRound();
+  // Render's free tier spins the inference server down when idle -- fire a
+  // throwaway warm-up ping on our own startup so it's already awake well
+  // before the first bot actually needs to speak.
+  if (HOST_AI_URL) {
+    const healthUrl = HOST_AI_URL.replace(/\/chat\/?$/, "/health");
+    fetch(healthUrl).catch(() => {});
+  }
 });
